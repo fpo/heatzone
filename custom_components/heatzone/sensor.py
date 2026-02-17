@@ -9,12 +9,12 @@ from homeassistant.const import STATE_ON, STATE_OFF, STATE_OPEN, STATE_CLOSED, S
 from homeassistant.components.sensor import ( SensorEntity, SensorDeviceClass,)
 from homeassistant.components import mqtt
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback, Event
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_state_change_event
-from .entity import ZoneEntityCore, ZoneMirrorEntityBase
+from .entity import ZoneEntityCore
 from .const import *
 
 import logging
@@ -33,10 +33,11 @@ async def async_setup_entry(hass: HomeAssistant,entry: ConfigEntry,
     # global sensor
     entities.append(GlobalTempDiffSensor(hass, entry))
 
-    for zone_id in zones:
-        entities.append(ZoneCurrentTemperatureSensor(hass, entry, zone_id))
-        entities.append(ZoneCurrentHumiditySensor(hass, entry, zone_id))
-        entities.append(ZoneTargetTemperatureSensor(hass, entry, zone_id))
+    for zone_id, zone_data in zones.items():
+        zone_name = zone_data.get("name")
+        entities.append(ZoneCurrentTemperatureSensor(hass, entry, zone_id, zone_name))
+        entities.append(ZoneCurrentHumiditySensor(hass, entry, zone_id, zone_name))
+        entities.append(ZoneTargetTemperatureSensor(hass, entry, zone_id, zone_name))
 
     _LOGGER.debug("Setting up %d sensor entities for %d zones",
                   len(entities), len(zones))
@@ -68,8 +69,8 @@ class ZoneTargetTemperatureSensor(ZoneSensorBase):
     _attr_should_poll = False  # don't poll
     _update_temps = False      # don't update temp comes from update_temps
 
-    def __init__(self, hass, entry, zone_id: str):
-        super().__init__(hass, entry, zone_id)
+    def __init__(self, hass, entry, zone_id: str, zone_name: str ):
+        super().__init__(hass, entry, zone_id, zone_name)
         self._attr_native_value = None
     
     async def async_added_to_hass(self):
@@ -99,122 +100,26 @@ class ZoneTargetTemperatureSensor(ZoneSensorBase):
         """used by manager to set the temperature"""
         _LOGGER.debug(f"Setting target temperature for zone "
                       f"{self._zone_id} to {temperature}")
-        old_value = self._attr_native_value     # old value
         self._attr_native_value = temperature   # new value
         self.async_write_ha_state()             # update state
-        
-        # send to climate if value changed
-        old = float(old_value) if old_value not in (None, " ") else None
-        if old is None or abs(old - temperature) >= 0.1:
-            await self._send_to_climate(temperature)
-    
-    async def _send_to_climate_entity(self, entity_id: str, temperature: float) -> None:
-        """Sendet Temperatur an eine einzelne Climate-Entität."""
-        climate_state = self.hass.states.get(entity_id)
-        
-        if not climate_state:
-            _LOGGER.warning(
-                "[%s] Climate-Entity %s existiert nicht oder ist nicht verfügbar",
-                self._zone_id, entity_id
-            )
-            return
-        
-        # Lese min/max Temperatur aus den Attributen
-        min_temp = climate_state.attributes.get("min_temp", 5.0)
-        max_temp = climate_state.attributes.get("max_temp", 30.0)
-        
-        # Begrenze die Temperatur auf min/max
-        clamped_temperature = max(min_temp, min(max_temp, temperature))
-        
-        if clamped_temperature != temperature:
-            _LOGGER.warning(
-                "[%s] Temperatur %.1f°C liegt außerhalb der Grenzen (%.1f-%.1f°C), "
-                "verwende %.1f°C",
-                self._zone_id, temperature, min_temp, max_temp, clamped_temperature
-            )
-        
-        _LOGGER.info("[%s] Sende Solltemperatur %.1f°C an %s",
-                    self._zone_id, clamped_temperature, entity_id)
-        
-        try:
-            await self.hass.services.async_call(
-                "climate",
-                "set_temperature",
-                {
-                    "entity_id": entity_id,
-                    "temperature": clamped_temperature
-                },
-                blocking=False
-            )
-            _LOGGER.debug("[%s] Temperatur %.1f°C an %s gesendet",
-                        self._zone_id, clamped_temperature, entity_id)
-        except Exception as err:
-            _LOGGER.error("[%s] Fehler beim Senden der Temperatur an %s: %s",
-                        self._zone_id, entity_id, err)
 
-    async def _send_to_climate(self, temperature: float) -> None:
-        """Sendet Temperatur an alle zugehörigen Climate-Entitäten."""
-        # Hole Climate Entity IDs aus Select
-        select_entity_id = f"select.{self._zone_id}_thermostat_sensor"
-        select_state = self.hass.states.get(select_entity_id)
-        
-        if not select_state or select_state.state in ("unknown", "unavailable", ""):
-            _LOGGER.debug(
-                "[%s] Kein Thermostat ausgewählt, überspringe Temperatur-Update",
-                self._zone_id
-            )
-            return
-        
-        # Hole Liste der ausgewählten Climate-Entities
-        climate_entity_ids = select_state.attributes.get("selected_entity_ids", [])
-        
-        if not climate_entity_ids:
-            _LOGGER.debug(
-                "[%s] Keine Thermostate in der Liste, überspringe Temperatur-Update",
-                self._zone_id
-            )
-            return
-        
-        _LOGGER.debug(
-            "[%s] Sende Temperatur %.1f°C an %d Thermostat(e)",
-            self._zone_id, temperature, len(climate_entity_ids)
-        )
-        
-        # Sende an alle ausgewählten Thermostaten
-        for climate_entity_id in climate_entity_ids:
-            await self._send_to_climate_entity(climate_entity_id, temperature)
             
-# -----------------------------------------------------------------------------
-# ANCHOR - Base class for sensors that reflect values ​​from Select.
-# -----------------------------------------------------------------------------
-
-class ZoneMirrorSensorBase(ZoneMirrorEntityBase, SensorEntity):
-    """Base class for sensors that reflect values from Select."""
-
-    def _get_mirrored_value(self, target_state):
-        return target_state.state
-
-    @property
-    def native_value(self):
-        target_state = self._get_target_state()
-        return self._get_mirrored_value(target_state) if target_state else None
-
 # -----------------------------------------------------------------------------
 # ANCHOR - Mirror sensors
 # -----------------------------------------------------------------------------
 
-class ZoneCurrentTemperatureSensor(ZoneMirrorSensorBase):
+class AltZoneCurrentTemperatureSensor(ZoneEntityCore, SensorEntity):
     """Reflects the current temperature."""
     
-    _attr_unique_suffix = "temperature_sensor"
-    _attr_select_suffix = "temperature_sensor"
+    _attr_unique_suffix = "temperature_status"
+    _attr_select_suffix = "temperature_status"
     _attr_native_unit_of_measurement = "°C"
     _attr_icon = "mdi:thermometer"
     _attr_name_suffix = "Actual temperature"
     _update_temps = True
-    
-    def __init__(self, hass, entry, zone_id):
-        super().__init__(hass, entry, zone_id)
+
+    def __init__(self, hass, entry, zone_id, zone_name):
+        super().__init__(hass, entry, zone_id, zone_name)
         self._thermostat_select_entity_id = f"select.{zone_id}_thermostat_sensor"
         self._calibrate_entity_id = f"number.{zone_id}_temp_calibrate"
         self._current_climate_entity_id = None
@@ -403,13 +308,87 @@ class ZoneCurrentTemperatureSensor(ZoneMirrorSensorBase):
         except Exception as err:
             _LOGGER.error("[%s] Homematic Fehler: %s", self._zone_id, err)
 
-class ZoneCurrentHumiditySensor(ZoneMirrorSensorBase):
-    """Reflects the humidity level of the selected sensor."""
-    _attr_unique_suffix = "humidity_sensor"
-    _attr_select_suffix = "humidity_sensor"
+# -----------------------------------------------------------------------------
+# ANCHOR - Base class for sensors monitoring a single entity from zone data
+# -----------------------------------------------------------------------------
+
+class ZoneMonitorEntitySensor(ZoneEntityCore, SensorEntity):
+    """Base class for sensors monitoring a single entity from zone data."""
+    _attr_monitor_entity = None 
+
+    @property
+    def _target_entity_id(self):
+        """Get the configured entity ID to monitor."""
+        return self._zone_data.get(self._attr_monitor_entity)
+
+    async def async_added_to_hass(self):
+        """Run when entity is added to hass."""
+        await super().async_added_to_hass()
+        
+        target = self._target_entity_id
+        if target:
+            _LOGGER.debug("[%s] Monitoring %s: %s", self._zone_id, self._attr_monitor_entity, target)
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass, [target], self._handle_target_state_change
+                )
+            )
+        
+        self._update_state()
+
+    @callback
+    def _handle_target_state_change(self, event: Event):
+        """Handle state changes of the monitored entity."""
+        self._update_state()
+        self.async_write_ha_state()
+
+    def _update_state(self):
+        """Update the sensor state from the target entity."""
+        target = self._target_entity_id
+        
+        if not target:
+            self._attr_native_value = None
+            return
+        
+        state = self.hass.states.get(target)
+        if state is None or state.state in ("unknown", "unavailable"):
+            self._attr_native_value = None
+            return
+        
+        try:
+            self._attr_native_value = float(state.state)
+        except (ValueError, TypeError):
+            self._attr_native_value = None
+            _LOGGER.warning("[%s] Could not parse value for %s: %s", 
+                            self._zone_id, self._attr_monitor_entity, state.state)
+
+# -----------------------------------------------------------------------------
+# ANCHOR - Current Temperature Status
+# -----------------------------------------------------------------------------
+
+class ZoneCurrentTemperatureSensor(ZoneMonitorEntitySensor):
+    """Reflects the current temperature."""
+    _attr_monitor_entity = "temperature_entity"
+    _attr_unique_suffix = "temperature_status"
+    _attr_select_suffix = "temperature_status"
+    _attr_native_unit_of_measurement = "°C"
+    _attr_icon = "mdi:thermometer"
+    _attr_name_suffix = "Actual temperature"
+    _update_temps = True
+ 
+# -----------------------------------------------------------------------------
+# ANCHOR - Current Humidity Status
+# -----------------------------------------------------------------------------
+
+class ZoneCurrentHumiditySensor(ZoneMonitorEntitySensor):
+    """Reflects the current humidity."""
+    _attr_monitor_entity = "humidity_entity"
+    _attr_unique_suffix = "humidity_status"
+    _attr_select_suffix = "humidity_status"
     _attr_native_unit_of_measurement = "%"
     _attr_icon = "mdi:water-percent"
     _attr_name_suffix = "Humidity"
+    
 
 # -----------------------------------------------------------------------------
 # Status sensor

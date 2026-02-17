@@ -21,9 +21,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
     zones = entry.options.get("zones", {})
     entities: list[SwitchEntity] = []
 
-    for zone_id in zones:
-        entities.append(ZonePresentSwitch(hass, entry, zone_id))
-        entities.append(ZoneBoostSwitch(hass, entry, zone_id))
+    for zone_id, zone_data in zones.items():
+        zone_name = zone_data.get("name")
+        entities.append(ZonePresentSwitch(hass, entry, zone_id, zone_name))
+        entities.append(ZoneBoostSwitch(hass, entry, zone_id, zone_name))
 
     _LOGGER.debug("Setting up %d switch entities for %d zones", 
                   len(entities), len(zones))
@@ -85,8 +86,8 @@ class ZoneBoostSwitch(ZoneSwitchBase):
     _attr_name_suffix = "Boost"
     _update_temps = True
 
-    def __init__(self, hass, entry, zone_id):
-        super().__init__(hass, entry, zone_id)
+    def __init__(self, hass, entry, zone_id, zone_name):
+        super().__init__(hass, entry, zone_id, zone_name)
 
     async def async_turn_on(self, **kwargs) -> None:  
         """Start Boost."""

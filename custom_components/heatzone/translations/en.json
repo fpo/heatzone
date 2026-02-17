@@ -57,13 +57,13 @@
       "target_temperature": {
         "name": "Target Temperature"
       },
-      "temperature_sensor": {
+      "temperature_status": {
         "name": "Sensor Temperature"
       },
-      "humidity_sensor": {
+      "humidity_status": {
         "name": "Humidity"
       },
-      "window_sensor": {
+      "window_status": {
         "name": "Window Sensor",
         "state": {
           "open": "Open",
@@ -96,40 +96,15 @@
           "manual": "Manual",
           "holiday": "Holiday"
         }
-      },
-      "humidity_sensor": {
-        "name": "Humididy Sensor",
-        "state": {
-          "None": "None"
-        }
-      },
-      "window_sensor": {
-        "name": "Window Sensor",
-        "state": {
-          "None": "None",
-          "selected": "{count} selected"
-        }
-      },
-      "temperature_sensor": {
-        "name": "Temperature Sensor",
-        "state": {
-          "None": "None"
-        }
-      },
-      "thermostat_sensor": {
-        "name": "Thermostat",
-        "state": {
-          "None": "None",
-          "selected": "{count} selected"
-        }
       }
     },
     "binary_sensor": {
-      "window_sensor": {
-        "name": "Window Sensor",
+      "window_status": {
+        "name": "Windowcontacts",
         "state": {
           "on": "Open",
-          "off": "Closed"
+          "off": "Closed",
+          "unknown": "Unknown"
         }
       },
       "heating": {
@@ -167,14 +142,32 @@
         "title": "Heatzone Options",
         "menu_options": {
           "add_zone": "Add new Zone",
-          "mqtt_settings": "MQTT-Settings"
+          "mqtt_settings": "MQTT-Settings",
+          "edit_zone": "Edit Zone"  
         }
       },
       "add_zone": {
         "title": "Add Zone",
         "description": "Add a new Zone",
         "data": {
-          "zone_name": "Zonename"
+          "zone_name": "Zonename",
+          "name": "Zonenname",
+          "temperature_entity": "Temperatursensor",
+          "humidity_entity": "Feuchtigkeitssensor",
+          "window_entities": "Fensterkontakte",
+          "climate_entities": "Thermostate"
+        }
+      },
+      "edit_zone": {
+        "title": "Edit Zone",
+        "description": "Edit an existing Zone",
+        "data": {
+          "zone_name": "Zonename",
+          "name": "Zonenname",
+          "temperature_entity": "Temperatursensor",
+          "humidity_entity": "Feuchtigkeitssensor",
+          "window_entities": "Fensterkontakte",
+          "climate_entities": "Thermostate"
         }
       },
       "mqtt_settings": {

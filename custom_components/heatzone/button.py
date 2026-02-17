@@ -16,6 +16,8 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(hass, entry, async_add_entities: AddEntitiesCallback):
     """Set up button entities."""
+
+    zones = entry.options.get("zones") or entry.data.get("zones", {})
     entities = []
     
     # button for every mode
@@ -23,7 +25,7 @@ async def async_setup_entry(hass, entry, async_add_entities: AddEntitiesCallback
     entities.append(GlobalSetAllModeButton(hass, entry, HeaterMode.MANUAL))
     entities.append(GlobalSetAllModeButton(hass, entry, HeaterMode.PROFIL))
     entities.append(GlobalSetAllModeButton(hass, entry, HeaterMode.HOLIDAY))
-    
+
     _LOGGER.debug(f"Setting up {len(entities)} button entities")
     async_add_entities(entities)
 
@@ -76,3 +78,4 @@ class GlobalSetAllModeButton(ZoneEntityCore, ButtonEntity):
                 _LOGGER.warning(f"Mode select for {zone_id} not found: {select_entity_id}")
         
         _LOGGER.info(f"Successfully set {success_count}/{len(zones)} zones to '{self._mode.value}' mode")
+

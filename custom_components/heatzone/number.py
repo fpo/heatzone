@@ -25,11 +25,12 @@ async def async_setup_entry(hass, entry, async_add_entities: AddEntitiesCallback
     entities.append(GlobalBoostTemperatureNumber(hass, entry))
     entities.append(GlobalHysteresisNumber(hass, entry))
     
-    for zone_id in zones:
-        entities.append(ZoneManualTemperature(hass, entry, zone_id))
-        entities.append(ZoneDelay(hass, entry, zone_id))
-        entities.append(ZonePriority(hass, entry, zone_id))
-        entities.append(ZoneTempCalibrate(hass, entry, zone_id))
+    for zone_id, zone_data in zones.items():
+        zone_name = zone_data.get("name")
+        entities.append(ZoneManualTemperature(hass, entry, zone_id, zone_name))
+        entities.append(ZoneDelay(hass, entry, zone_id, zone_name))
+        entities.append(ZonePriority(hass, entry, zone_id, zone_name))
+        entities.append(ZoneTempCalibrate(hass, entry, zone_id, zone_name))
         
     _LOGGER.debug(
         f"Setting up {len(entities)} number entities for {len(zones)} zones")

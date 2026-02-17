@@ -21,9 +21,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
     zones = entry.options.get("zones", {})
     
     entities = []
-    for zone_id in zones:
-        entities.append(ZoneProfileText(hass, entry, zone_id))
-    
+    for zone_id, zone_data in zones.items():
+        zone_name = zone_data.get("name")
+        entities.append(ZoneProfileText(hass, entry, zone_id, zone_name))
+
     _LOGGER.debug(f"Setting up {len(entities)} text entities for {len(zones)} zones")
     async_add_entities(entities)
 

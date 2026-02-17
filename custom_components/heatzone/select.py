@@ -21,12 +21,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
     zones = entry.options.get("zones") or entry.data.get("zones", {})
     entities: list[SelectEntity] = []
 
-    for zone_id in zones:
-        entities.append(ZoneModeSelect(hass, entry, zone_id))
-        entities.append(ZoneWindowSelect(hass, entry, zone_id))
-        entities.append(ZoneTemperatureSelect(hass, entry, zone_id))
-        entities.append(ZoneHumiditySelect(hass, entry, zone_id))
-        entities.append(ZoneThermostatSelect(hass, entry, zone_id))
+    for zone_id, zone_data in zones.items():
+        zone_name = zone_data.get("name")
+        entities.append(ZoneModeSelect(hass, entry, zone_id, zone_name))
+        # entities.append(ZoneWindowSelect(hass, entry, zone_id, zone_name))
+        # entities.append(ZoneTemperatureSelect(hass, entry, zone_id, zone_name))
+        # entities.append(ZoneHumiditySelect(hass, entry, zone_id, zone_name))
+        # entities.append(ZoneThermostatSelect(hass, entry, zone_id, zone_name))
 
     _LOGGER.debug("Setting up %d select entities", len(entities))
     async_add_entities(entities)
@@ -95,9 +96,10 @@ class ZoneSelectBase(ZoneEntityCore, SelectEntity):
             entity_id = self.selected_entity_id
             return [entity_id] if entity_id else []
 
-    async def _translate_selected_state(self) -> str:
+
+    async def translate_selected_state(self) -> str:
         """Translate the selected state for multi-select display."""
-          
+        
         # try translate - fallback english
         path = f"component.{DOMAIN}.entity.select.{self._attr_unique_suffix}.state.selected"
         translated = self.platform.platform_data.platform_translations.get(path)
@@ -204,7 +206,7 @@ class ZoneSelectBase(ZoneEntityCore, SelectEntity):
     async def _load_options(self) -> None:
         """Load available options and build FriendlyName → entity_id mapping"""
         if not self._domain_filter:
-            await self._apply_restored_or_default_option()
+            self._apply_restored_or_default_option()
             return
 
         old_options = set(self._attr_options)
@@ -219,7 +221,7 @@ class ZoneSelectBase(ZoneEntityCore, SelectEntity):
         self._entity_map["None"] = None
 
         available_count = 0
-                
+        
         for state in self.hass.states.async_all(self._domain_filter):
             if self._domain_filter == "climate" or (
                 self._device_classes
@@ -250,7 +252,7 @@ class ZoneSelectBase(ZoneEntityCore, SelectEntity):
         # NEU: Bei Multi-Select füge Status-Option hinzu wenn mehrere ausgewählt
         if self._attr_allow_multiple and len(self._selected_entities) > 1:
 
-            count_text = await self._translate_selected_state()
+            count_text = self._translate_selected_state()
             count_option = f"✓ {count_text}"
             self._attr_options.insert(0, count_option)
             self._entity_map[count_option] = None
@@ -267,7 +269,7 @@ class ZoneSelectBase(ZoneEntityCore, SelectEntity):
                 available_count,
                 self._domain_filter,
             )
-            await self._apply_restored_or_default_option()
+            self._apply_restored_or_default_option()
         elif new_count == 1:
             _LOGGER.debug(
                 "[%s/%s] No %s entities available yet (will retry)",
@@ -276,7 +278,7 @@ class ZoneSelectBase(ZoneEntityCore, SelectEntity):
                 self._domain_filter,
             )
 
-    async def _apply_restored_or_default_option(self) -> None:
+    def _apply_restored_or_default_option(self) -> None:
         """Apply the restored or default option."""
         if self._attr_allow_multiple:
             # multi-select restore/default
@@ -289,13 +291,13 @@ class ZoneSelectBase(ZoneEntityCore, SelectEntity):
                 # found display name and remove checkmark if present
                 for display_name, eid in self._entity_map.items():
                     if eid == entity_id:
-                        self._attr_current_option = display_name
+                        self._attr_current_option = display_name.lstrip('✓ ')
                         break
                 else:
                     self._attr_current_option = "None"
             else:
                 # multiple select, try translate - fallback english
-                count_text = await self._translate_selected_state()
+                count_text = self.translate_selected_state()
                 self._attr_current_option = f"✓ {count_text}"
         else:
             # single-select restore/default
@@ -363,7 +365,7 @@ class ZoneSelectBase(ZoneEntityCore, SelectEntity):
             _LOGGER.debug(f"{self.entity_id}: {action} {option} ({entity_id})")
             
             # reload to update state and checkmarks
-            self.hass.async_create_task(self._load_options())
+            await self._load_options()
             
             # state update
             if len(self._selected_entities) == 0:
@@ -377,7 +379,7 @@ class ZoneSelectBase(ZoneEntityCore, SelectEntity):
                         break
             else:
                 # try translate - fallback english
-                count_text = await self._translate_selected_state()
+                count_text = self._translate_selected_state()
                 self._attr_current_option = f"✓ {count_text}"
         else:
             self._attr_current_option = option
@@ -411,7 +413,6 @@ class ZoneWindowSelect(ZoneSelectBase):
     _device_classes = ("window", "door", "opening")
     _attr_name_suffix = "Window contact"
     _attr_unique_suffix = "window_sensor"
-    _attr_allow_multiple = True
 
 class ZoneTemperatureSelect(ZoneSelectBase):
     """Temperature sensor selection."""

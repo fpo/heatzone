@@ -7,7 +7,7 @@ DEFAULT_NAME = "HeatZone"
 
 PLATFORMS = ["number", "switch", "select", "text", "sensor", "binary_sensor", "button"] 
 
-GLOBAL_DEVICE_NAME = "Global"
+GLOBAL_DEVICE_NAME = "⚙ Global"
 GLOBAL_DEVICE_ID = "global"
 GLOBAL_MODEL = "Settings"
 

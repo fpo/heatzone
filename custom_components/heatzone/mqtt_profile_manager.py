@@ -452,7 +452,7 @@ class ProfileManager:
         entity_mapping = {
             "mode": f"select.{zone_id}_mode",
             "profile": f"text.{zone_id}_profile",
-            "temp_sensor": f"sensor.{zone_id}_temperature_sensor",
+            "temperature_status": f"sensor.{zone_id}_temperature_status",
             "manual_temp": f"number.{zone_id}_manual_temp",
             "window_delay": f"number.{zone_id}_delay",
             "priority": f"number.{zone_id}_priority",
@@ -469,19 +469,6 @@ class ProfileManager:
             return state.state
         return None
     
-    async def _update_target_temp_sensor(self, zone_id: str, temp: float):
-        """Update target temp sensor only if changed."""
-        
-        last_temp = self.zone_last_temps.get(zone_id)
-        if last_temp is not None and abs(last_temp - temp) < 0.1:
-            _LOGGER.debug(f"Zone {zone_id}: Temp unchanged ({temp}°C), skipping update")
-            return
-       
-        async_dispatcher_send(self.hass, f"zone_target_temp_update_{zone_id}", temp)
-        
-        self.zone_last_temps[zone_id] = temp
-        _LOGGER.debug(f"Zone {zone_id}: Updated target temp to {temp}°C")
-
     async def _update_global_temp_diff(self, temp: float):
         """Update temp diff sensor and check heating demand with hysteresis."""
         last_temp = self.global_temp_diff
@@ -605,7 +592,7 @@ class ProfileManager:
                 mode = self._get_entity_state(zone_id, "mode")
                 manual_temp = self._get_entity_state(zone_id, "manual_temp")
                 prio = self._get_entity_state(zone_id, "priority")
-                current_temp = self.zone_current_temp.get(zone_id, DEFAULT_CURRENT_TEMP)
+                current_temp = self._get_entity_state(zone_id, "temperature_status")
                 present = self._get_entity_state(zone_id, "present")
                 
                 #default target temp
@@ -660,7 +647,7 @@ class ProfileManager:
                 temp_count = temp_count + prio
                 
                 # update Target Temperature Sensor
-                await self._update_target_temp_sensor(zone_id, target_temp)
+                await self._update_target_temps(zone_id, target_temp)
             
             # set global temp diff
             if temp_count > 0:
@@ -760,3 +747,92 @@ class ProfileManager:
         
         _LOGGER.warning(f"Unknown TempID {temp_id}, using fallback")
         return TEMP_FALLBACK
+    
+# -----------------------------------------------------------------------------
+# ANCHOR - Set target temperature
+# -----------------------------------------------------------------------------
+
+    async def _update_target_temps(self, zone_id: str, temperature: float) -> None:
+        """Send temperature to all climate-entities."""  
+        _LOGGER.debug(f"Zone {zone_id}: Updated target temp to {temperature}°C")
+        
+        zones = self.config_entry.options.get("zones", {})
+        zone_data = zones.get(zone_id)
+        
+        if not zone_data:
+            _LOGGER.warning("[%s] Zone not found in config", zone_id)
+            return
+        
+        # check if changed
+        last_temp = self.zone_last_temps.get(zone_id)
+        if last_temp is not None and abs(last_temp - temperature) < 0.1:
+            _LOGGER.debug(f"Zone {zone_id}: Temp unchanged ({temperature}°C), skipping update")
+            return        
+        
+        # use dispatcher to set tarrget sensor
+        async_dispatcher_send(self.hass, f"zone_target_temp_update_{zone_id}", temperature)
+        
+        self.zone_last_temps[zone_id] = temperature
+        
+        climate_entities = zone_data.get("climate_entities", [])
+        
+        if not climate_entities:
+            _LOGGER.debug("[%s] No climate entities configured", zone_id)
+            return
+        
+        _LOGGER.info("[%s] Sending temperature %.1f°C to %d climate entities", 
+                    zone_id, temperature, len(climate_entities))
+        
+        # Send temperature to all climate entities
+        tasks = []
+        for entity_id in climate_entities:
+            tasks.append(self._send_to_climate_entity(zone_id, entity_id, temperature))
+        
+        # Execute all tasks concurrently
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+                 
+    async def _send_to_climate_entity(self, zone_id: str, entity_id: str, temperature: float) -> None:
+        """Send target temp to climate entity."""
+        climate_state = self.hass.states.get(entity_id)
+        
+        if not climate_state:
+            _LOGGER.warning(
+                "[%s] Climate entity %s does not exists or is unavailable.",
+                zone_id, entity_id      
+            )
+            return
+        
+        # read min/max temperature from attributes
+        min_temp = climate_state.attributes.get("min_temp", 5.0)
+        max_temp = climate_state.attributes.get("max_temp", 30.0)
+        
+        # clamp temperature to min/max
+        clamped_temperature = max(min_temp, min(max_temp, temperature))
+        
+        if clamped_temperature != temperature:
+            _LOGGER.debug(
+                "[%s] Temperatur %.1f°C is outside the range (%.1f-%.1f°C), "
+                "use %.1f°C",
+                zone_id, temperature, min_temp, max_temp, clamped_temperature
+            )
+
+        _LOGGER.info("[%s] Send target temp %.1f°C to %s",
+                    zone_id, clamped_temperature, entity_id)
+        
+        try:
+            await self.hass.services.async_call(
+                "climate",
+                "set_temperature",
+                {
+                    "entity_id": entity_id,
+                    "temperature": clamped_temperature
+                },
+                blocking=False
+            )
+            _LOGGER.debug("[%s] Temperature %.1f°C send to %s",
+                        zone_id, clamped_temperature, entity_id)
+        except Exception as err:
+            _LOGGER.error("[%s] Error sending temperature to %s: %s",
+                        zone_id, entity_id, err)
+        
