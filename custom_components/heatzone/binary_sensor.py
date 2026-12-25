@@ -83,7 +83,7 @@ class GlobalHeatingBinarySensor(ZoneEntityCore, BinarySensorEntity):
 class ZoneWindowContactBinarySensor(ZoneEntityCore, BinarySensorEntity):
     """Status of all window contacts in a zone."""
     
-    _attr_unique_suffix = "window_status"
+    _attr_unique_suffix = "window_sensor"
     _attr_device_class = BinarySensorDeviceClass.WINDOW
     _attr_icon = "mdi:window-open-variant"
     _attr_name_suffix = "Window status"

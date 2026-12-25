@@ -6,6 +6,8 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.core import callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .entity import ZoneEntityCore
 from .const import *
 
@@ -49,7 +51,8 @@ class ZoneSwitchBase(ZoneEntityCore, SwitchEntity):
     async def async_added_to_hass(self) -> None:
         """Restore last known state (boolean switches)."""
         await super().async_added_to_hass()  # führt ZoneEntityCore-Restore aus
-        if (last_state := await self.async_get_last_state()) is not None:
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.state in ("on", "off"):
             self._attr_is_on = last_state.state == "on"
             _LOGGER.debug(f"Restored {self.entity_id} to {self._attr_is_on}")
 
@@ -62,7 +65,7 @@ class ZonePresentSwitch(ZoneSwitchBase):
     _attr_icon = "mdi:radiator"
     _attr_unique_suffix = "present"
     _attr_name_suffix = "Present"
-    _default_present = True
+    _attr_is_on = True  # new zones are "present"
     _update_temps = True
 
     async def async_turn_on(self, **kwargs) -> None:
@@ -89,6 +92,19 @@ class ZoneBoostSwitch(ZoneSwitchBase):
     def __init__(self, hass, entry, zone_id, zone_name):
         super().__init__(hass, entry, zone_id, zone_name)
 
+    async def async_added_to_hass(self) -> None:
+        """The manager decides whether a boost is running, not the history."""
+        await super().async_added_to_hass()
+        self._attr_is_on = self._manager.is_boost_active(self._zone_id)
+
+        @callback
+        def _boost_stopped():
+            self._attr_is_on = False
+            self.async_write_ha_state()
+
+        self.async_on_remove(async_dispatcher_connect(
+            self.hass, f"zone_boost_stopped_{self._zone_id}", _boost_stopped))
+
     async def async_turn_on(self, **kwargs) -> None:  
         """Start Boost."""
         self._attr_is_on = True
@@ -101,7 +117,3 @@ class ZoneBoostSwitch(ZoneSwitchBase):
         if self._manager.is_boost_active(self._zone_id):
             self._manager.stop_boost(self._zone_id)
         self.async_write_ha_state()
-        
-    async def async_update(self):
-        """Sync state with manager."""
-        self._attr_is_on = self._manager.is_boost_active(self._zone_id)

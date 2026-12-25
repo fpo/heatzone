@@ -57,13 +57,13 @@
       "target_temperature": {
         "name": "Target Temperature"
       },
-      "temperature_status": {
+      "temperature_sensor": {
         "name": "Sensor Temperature"
       },
-      "humidity_status": {
+      "humidity_sensor": {
         "name": "Humidity"
       },
-      "window_status": {
+      "window_sensor": {
         "name": "Window Sensor",
         "state": {
           "open": "Open",
@@ -133,6 +133,7 @@
       }
     },
     "error": {
+      "climate_required": "Climate entity is required. Please select at least one thermostat.",
       "zone_exists": "Zone with this name already exists."
     }
   },

@@ -89,7 +89,7 @@ class HeatzoneCard extends HTMLElement {
     // Check if manual mode is active
     if (this._hass && this._config.entity) {
       const modeSelect = this._hass.states[`select.${this._config.entity}_mode`];
-      if (modeSelect && modeSelect.state === 'Manuell') {
+      if (modeSelect && modeSelect.state === 'manual') {
         size += 1; // Manual slider
       }
     }
@@ -288,9 +288,9 @@ class HeatzoneCard extends HTMLElement {
     const target = targetTemp ? parseFloat(targetTemp.state) : 0;
     const hum = humidity ? parseInt(humidity.state) : 0;
     const isBoost = boostSwitch ? boostSwitch.state === 'on' : false;
-    const mode = modeSelect ? modeSelect.state : 'Profil';
+    const mode = modeSelect ? modeSelect.state : 'profile';
     const manualTempValue = manualTemp ? parseFloat(manualTemp.state) : 20;
-    const modeOptions = modeSelect && modeSelect.attributes.options ? modeSelect.attributes.options : ['Profil', 'Manuell', 'Aus'];
+    const modeOptions = modeSelect && modeSelect.attributes.options ? modeSelect.attributes.options : ['off', 'manual', 'profile', 'holiday'];
 
     const displayName = this._config.name || deviceName.replace(/_/g, ' ');
 
@@ -566,6 +566,13 @@ class HeatzoneCard extends HTMLElement {
       </ha-card>
     `;
 
+    // Regler wurde entfernt: Safari zum Neuberechnen des Rasters zwingen
+    const sliderRemoved = this._lastMode === 'manual' && mode !== 'manual';
+    this._lastMode = mode;
+    if (sliderRemoved) {
+      requestAnimationFrame(() => this._reflowParentGrids());
+    }
+
     // Settings icon - öffnet Dialog
     const settingsIcon = this.shadowRoot.getElementById('settings-icon');
     if (settingsIcon) {
@@ -612,6 +619,20 @@ class HeatzoneCard extends HTMLElement {
     }
   }
 
+  // Alle umgebenden Raster (auch über Shadow-DOM-Grenzen) neu aufbauen
+  _reflowParentGrids() {
+    let el = this;
+    while (el) {
+      if (el instanceof HTMLElement && getComputedStyle(el).display.includes('grid')) {
+        const previous = el.style.display;
+        el.style.display = 'none';
+        void el.offsetHeight; // erzwingt die Neuberechnung
+        el.style.display = previous;
+      }
+      el = el.parentNode || el.host;
+    }
+  }
+
   toggleBoost() {
     const deviceName = this._config.entity;
     const service = this._hass.states[`switch.${deviceName}_boost`].state === 'on' 
@@ -654,6 +675,7 @@ class HeatzoneCardEditor extends HTMLElement {
     super();
     this._config = {};
     this._hass = null;
+    this._form = null;
     this._rendered = false;
   }
 
@@ -666,18 +688,19 @@ class HeatzoneCardEditor extends HTMLElement {
       ? this._config.grid_options
       : {};
     if (go.rows !== 'auto') {
-      console.log("Nicht auto"); 
       this._config = { ...this._config, grid_options: { ...go, rows: 'auto' } };
-      console.log("Danach");
     }
 
-    //console.info('[HeatzoneCard] Aktuelle Konfiguration nach setConfig:', this._config);
+    // Formular mit der aktuellen Konfiguration aktualisieren
+    if (this._form) this._form.data = this._getFormData();
   }
 
   set hass(hass) {
     this._hass = hass;
     if (!this._rendered) {
       this.render();
+    } else if (this._form) {
+      this._form.hass = hass;
     }
   }
 
@@ -699,68 +722,28 @@ class HeatzoneCardEditor extends HTMLElement {
   }
 
   _getFormData() {
-    const hex = this._config.color || '#e0e0e0';
-    const rgb = this._hexToRgb(hex);
-
-    // 🟢 Sicherstellen, dass backcolor_light existiert
-    const back_hex = this._config.backcolor_light || '#ffffff';
-    const back_rgb = this._hexToRgb(back_hex);
-
-    // 🟢 Sicherstellen, dass backcolor_dark existiert
-    const back_hex_dark = this._config.backcolor_dark || '#000000';
-    const back_rgb_dark = this._hexToRgb(back_hex_dark);
-
-    // 🟢 Sicherstellen, dass textcolor_light existiert
-    const text_hex_light = this._config.textcolor_light || '#000000';
-    const text_rgb_light = this._hexToRgb(text_hex_light);
-
-    // 🟢 Sicherstellen, dass textcolor_dark existiert
-    const text_hex_dark = this._config.textcolor_dark || '#ffffff';
-    const text_rgb_dark = this._hexToRgb(text_hex_dark);
-
-
-    // 🟢 Fallback falls Konfiguration leer oder fehlerhaft
-    if (!back_rgb || isNaN(back_rgb.r) || isNaN(back_rgb.g) || isNaN(back_rgb.b)) {
-      console.warn('HeatzoneCard: backcolor_light nicht definiert – Fallback #ffffff verwendet');
-      back_rgb = { r: 255, g: 255, b: 255 };
-    }
-
-    // 🟢 Fallback falls Konfiguration leer oder fehlerhaft
-    if (!back_rgb_dark || isNaN(back_rgb_dark.r) || isNaN(back_rgb_dark.g) || isNaN(back_rgb_dark.b)) {
-      console.warn('HeatzoneCard: backcolor_dark nicht definiert – Fallback #ffffff verwendet');
-      back_rgb_dark = { r: 255, g: 255, b: 255 };
-    }
-
-    // 🟢 Fallback falls Konfiguration leer oder fehlerhaft
-    if (!text_rgb_light || isNaN(text_rgb_light.r) || isNaN(text_rgb_light.g) || isNaN(text_rgb_light.b)) {
-      console.warn('HeatzoneCard: textcolor_light nicht definiert – Fallback #000000 verwendet');
-      text_rgb_light = { r: 0, g: 0, b: 0 };
-    }
-
-    // 🟢 Fallback falls Konfiguration leer oder fehlerhaft
-    if (!text_rgb_dark || isNaN(text_rgb_dark.r) || isNaN(text_rgb_dark.g) || isNaN(text_rgb_dark.b)) {
-      console.warn('HeatzoneCard: backcolor_dark nicht definiert – Fallback #ffffff verwendet');
-      text_rgb_dark = { r: 255, g: 255, b: 255 };
-    }
-
-    // console.log("backcolor_system:" + this._config.backcolor_system)
+    // _hexToRgb liefert bei ungültigen Werten immer einen Fallback
+    const toArray = (hex) => {
+      const { r, g, b } = this._hexToRgb(hex);
+      return [r, g, b];
+    };
 
     return {
       entity: this._config.entity || '',
       name: this._config.name || '',
       design: this._config.design || 'design1',
-      color: [rgb.r, rgb.g, rgb.b],
+      color: toArray(this._config.color || '#e0e0e0'),
       ac_trans: this._config.ac_trans,
       backcolor_system: this._config.backcolor_system,
       textcolor_system: this._config.textcolor_system,
-      backcolor_light: [back_rgb.r, back_rgb.g, back_rgb.b],
-      backcolor_dark: [back_rgb_dark.r, back_rgb_dark.g, back_rgb_dark.b],
-      textcolor_light: [text_rgb_light.r, text_rgb_light.g, text_rgb_light.b],
-      textcolor_dark: [text_rgb_dark.r, text_rgb_dark.g, text_rgb_dark.b],
+      backcolor_light: toArray(this._config.backcolor_light || '#ffffff'),
+      backcolor_dark: toArray(this._config.backcolor_dark || '#000000'),
+      textcolor_light: toArray(this._config.textcolor_light || '#000000'),
+      textcolor_dark: toArray(this._config.textcolor_dark || '#ffffff'),
       padding: this._config.padding || 0,
       temp_size: this._config.temp_size || 2.5,
-      title_size: this._config.title_size || 24,
-      info_size: this._config.info_size || 18
+      title_size: this._config.title_size || 1.0,
+      info_size: this._config.info_size || 0.875
     };
   }
 
@@ -771,10 +754,18 @@ class HeatzoneCardEditor extends HTMLElement {
       .filter(entity => entity.startsWith('number.') && entity.endsWith('_manual_temp'))
       .map(entity => entity.replace('number.', '').replace('_manual_temp', ''));
 
-    const deviceOptions = devices.map(device => ({
-      value: device,
-      label: device.replace(/_/g, ' ')
-    }));
+    const deviceOptions = devices.map(device => {
+      const deviceId = this._hass.entities?.[`number.${device}_manual_temp`]?.device_id;
+      const haDevice = this._hass.devices?.[deviceId];
+      // Fallback: ID mit führenden Großbuchstaben
+      const fallback = device.split('_')
+        .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+      return {
+        value: device,
+        label: haDevice?.name_by_user || haDevice?.name || fallback
+      };
+    });
 
     return [
       {
@@ -859,6 +850,7 @@ class HeatzoneCardEditor extends HTMLElement {
     this.appendChild(container);
 
     const form = document.createElement('ha-form');
+    this._form = form;
     form.hass = this._hass;
     form.schema = this._getSchema();
     form.computeLabel = this._computeLabel.bind(this);
@@ -866,7 +858,6 @@ class HeatzoneCardEditor extends HTMLElement {
     // WICHTIG: data NACH schema setzen, damit die Werte korrekt vorbelegt werden
     setTimeout(() => {
       form.data = this._getFormData();
-      // console.log('Form Data:', form.data); // Debug-Ausgabe
     }, 0);
     
    
@@ -880,35 +871,18 @@ class HeatzoneCardEditor extends HTMLElement {
       // Tiefe Kopie über JSON
       const formData = JSON.parse(JSON.stringify(ev.detail.value));
       
-      // RGB Array zu Hex konvertieren für Akzentfarbe
-      if (formData.color && Array.isArray(formData.color) && formData.color.length === 3) {
-        formData.color = this._rgbToHex(formData.color[0], formData.color[1], formData.color[2]);
-      }
-      
-      // RGB Array zu Hex konvertieren für Hintergrundfarbe
-      if (formData.backcolor_light && Array.isArray(formData.backcolor_light) && formData.backcolor_light.length === 3) {
-        formData.backcolor_light = this._rgbToHex(formData.backcolor_light[0], formData.backcolor_light[1], formData.backcolor_light[2]);
-      }
-     
-      // RGB Array zu Hex konvertieren für Hintergrundfarbe Dunkel
-      if (formData.backcolor_dark && Array.isArray(formData.backcolor_dark) && formData.backcolor_dark.length === 3) {
-        formData.backcolor_dark = this._rgbToHex(formData.backcolor_dark[0], formData.backcolor_dark[1], formData.backcolor_dark[2]);
-      }      
-
-      // RGB Array zu Hex konvertieren für Textfarbe
-      if (formData.textcolor_light && Array.isArray(formData.textcolor_light) && formData.textcolor_light.length === 3) {
-        formData.textcolor_light = this._rgbToHex(formData.textcolor_light[0], formData.textcolor_light[1], formData.textcolor_light[2]);
-      }
-     
-      // RGB Array zu Hex konvertieren für Textfarbe Dunkel
-      if (formData.textcolor_dark && Array.isArray(formData.textcolor_dark) && formData.textcolor_dark.length === 3) {
-        formData.textcolor_dark = this._rgbToHex(formData.textcolor_dark[0], formData.textcolor_dark[1], formData.textcolor_dark[2]);
-      }    
+      // RGB Arrays zu Hex konvertieren
+      ['color', 'backcolor_light', 'backcolor_dark', 'textcolor_light', 'textcolor_dark'].forEach((key) => {
+        if (Array.isArray(formData[key]) && formData[key].length === 3) {
+          formData[key] = this._rgbToHex(...formData[key]);
+        }
+      });
 
       // Config komplett neu erstellen
       this._config = { ...this._config, ...formData };
-      
-      // console.info('[HeatzoneCard] Aktuelle Konfiguration nach rows:auto :', this._config);
+
+      // Neuen Wert an das Formular zurückgeben
+      form.data = this._getFormData();
 
       this.dispatchEvent(new CustomEvent('config-changed', { 
         detail: { config: this._config },
@@ -979,7 +953,7 @@ window.customCards.push({
 });
 
 console.info(
-  '%c HEATZONE-CARD %c Version 0.9.0 HA-Form Realtime ',
+  '%c HEATZONE-CARD %c Version 0.9.10 HA-Form Realtime ',
   'color: white; background: #ff8c00; font-weight: 700;',
   'color: #ff8c00; background: white; font-weight: 700;'
 );

@@ -5,6 +5,7 @@ from typing import Any
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
+from homeassistant.util import slugify
 import homeassistant.helpers.config_validation as cv
 from .const import *
 import logging
@@ -64,17 +65,15 @@ class HeatzoneOptionsFlow(config_entries.OptionsFlow):
                 selector.EntitySelectorConfig(domain="binary_sensor", device_class=["window", "door"], multiple=True)
             ),
             # Hier vol.Maybe verwenden:
-            vol.Optional("temperature_entity", default=d.get("temperature_entity")): vol.Maybe(
+            vol.Optional("temperature_entity", description={"suggested_value": d.get("temperature_entity")}):
                 selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
-                )
-            ),
-            vol.Optional("humidity_entity", default=d.get("humidity_entity")): vol.Maybe(
+                ),
+            vol.Optional("humidity_entity", description={"suggested_value": d.get("humidity_entity")}):
                 selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor", device_class="humidity")
-                )
-            ),
-            vol.Optional("climate_entities", default=d.get("climate_entities", [])): selector.EntitySelector(
+                ),
+            vol.Required("climate_entities", description={"suggested_value": d.get("climate_entities", [])}): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="climate", multiple=True)
             ),
         })
@@ -89,14 +88,19 @@ class HeatzoneOptionsFlow(config_entries.OptionsFlow):
     async def async_step_add_zone(self, user_input=None):
         """Neue Zone hinzufügen."""
         errors = {}
-        if user_input is not None:
+        if user_input is not None and not user_input.get("climate_entities"):
+            errors["climate_entities"] = "climate_required"
+        elif user_input is not None:
+            user_input = dict(user_input)
             name = user_input.pop("name")
-            z_id = name.lower().replace(' ', '_').replace('ä', 'ae').replace('ö', 'oe').replace('ü', 'ue').replace('ß', 'ss')
+            # German umlauts first, slugify would turn "ä" into "a"
+            z_id = slugify(name.lower().replace('ä', 'ae').replace('ö', 'oe')
+                           .replace('ü', 'ue').replace('ß', 'ss'))
 
             options = dict(self.config_entry.options)
             zones = dict(options.get("zones", {}))
 
-            if z_id in zones:
+            if z_id in zones or z_id == GLOBAL_DEVICE_ID:
                 errors["name"] = "zone_exists"
             else:
                 zones[z_id] = {"name": name, **user_input}
@@ -105,6 +109,8 @@ class HeatzoneOptionsFlow(config_entries.OptionsFlow):
                 return self.async_create_entry(title="", data=options)
 
         schema = vol.Schema({vol.Required("name"): str}).extend(self._get_zone_schema().schema)
+        # keep the entered values if the form is shown again
+        schema = self.add_suggested_values_to_schema(schema, user_input or {})
         return self.async_show_form(step_id="add_zone", data_schema=schema, errors=errors)
 
     async def async_step_edit_zone(self, user_input=None):
@@ -150,11 +156,19 @@ class HeatzoneOptionsFlow(config_entries.OptionsFlow):
         # 3. Die aktuellen Daten dieser Zone
         zone_data = zones.get(self._current_zone_id, {})
 
-        if user_input is not None:
+        errors = {}
+        if user_input is not None and not user_input.get("climate_entities"):
+            errors["climate_entities"] = "climate_required"
+        elif user_input is not None:
             # 4. WICHTIG: Ein komplett neues Dictionary für diese Zone erstellen!
             # Das verhindert die Referenz-Gleichheit und triggert den Reload.
             updated_zone = dict(zone_data)
             updated_zone.update(user_input)
+
+            # a cleared field is missing in user_input: remove the old value
+            for key in ("temperature_entity", "humidity_entity"):
+                if key not in user_input:
+                    updated_zone.pop(key, None)
             
             # 5. Die Zone ohne Filterung (inkl. None-Werten) zurückschreiben
             zones[self._current_zone_id] = updated_zone
@@ -167,7 +181,8 @@ class HeatzoneOptionsFlow(config_entries.OptionsFlow):
 
         return self.async_show_form(
             step_id="configure_zone",
-            data_schema=self._get_zone_schema(zone_data),
+            data_schema=self._get_zone_schema(user_input or zone_data),
+            errors=errors,
             description_placeholders={"zone_name": zone_data.get("name")}
         )
         

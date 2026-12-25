@@ -137,6 +137,17 @@ class MQTTClient {
     this.client.send(message);
   }
 
+  // Leere retained-Nachricht = Topic wird im Broker gelöscht
+  removeAll() {
+    this.unsubscribeFromTopics();
+    this.topics.forEach((subtopic) => {
+      const message = new Paho.Message("");
+      message.destinationName = `${this.config.topic}/${subtopic}`;
+      message.retained = true;
+      this.client.send(message);
+    });
+  }
+
   disconnect() {
     if (this.client && this.connected) {
       this.unsubscribeFromTopics();
@@ -1041,6 +1052,38 @@ class HeatingProfileCard extends LitElement {
     this.publishToMQTT();
   }
 
+  async deleteProfile() {
+    if (!this.mqttClient || !this.mqttConnected) {
+      alert("MQTT nicht verbunden!");
+      return;
+    }
+
+    const profile = String(this.config.profile);
+    // Alle Zonen, die dieses Profil verwenden
+    const zones = Object.values(this.hass.states).filter((e) =>
+      e.entity_id.startsWith("text.") &&
+      this.hass.entities?.[e.entity_id]?.platform === "heatzone" &&
+      e.state.toLowerCase() === profile.toLowerCase()
+    );
+    const names = zones.map((e) => e.attributes.friendly_name || e.entity_id);
+
+    let question = `Profil "${profile}" wirklich löschen?`;
+    if (names.length) {
+      question += `\n\nDiese Zonen werden auf "Default" gestellt:\n${names.join("\n")}`;
+    }
+    if (!confirm(question)) return;
+
+    // Zuerst die Zonen umstellen, dann die Topics löschen
+    for (const zone of zones) {
+      await this.hass.callService("text", "set_value", {
+        entity_id: zone.entity_id,
+        value: "Default",
+      });
+    }
+    this.mqttClient.removeAll();
+    this._handleDialogClose();
+  }
+
   publishToMQTT() {
     if (!this.mqttClient || !this.mqttConnected) {
       alert("MQTT nicht verbunden!");
@@ -1272,6 +1315,16 @@ class HeatingProfileCard extends LitElement {
               <button class="settings-button" @click=${this.toggleView}>
                 <span>${labelSettings}</span>
               </button>
+
+              ${String(this.config.profile).toLowerCase() !== "default"
+                ? html`<button
+                    class="settings-button"
+                    style="color: var(--error-color, #db4437);"
+                    @click=${this.deleteProfile}
+                  >
+                    Löschen
+                  </button>`
+                : ""}
 
               <button class="save-button" @click=${this.handleSave}>
                 ${labelSave}

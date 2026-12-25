@@ -57,11 +57,19 @@
       "target_temperature": {
         "name": "Temperatur-Soll"
       },
-      "temperature_status": {
+      "temperature_sensor": {
         "name": "Temperatur-Ist"
       },
-      "humidity_status": {
+      "humidity_sensor": {
         "name": "Feuchtigkeit"
+      },
+      "window_sensor": {
+        "name": "Window Sensor",
+        "state": {
+          "open": "Offen",
+          "closed": "Geschlossen",
+          "unknown": "Unbekannt"
+        }
       },
       "temp_diff": {
         "name": "Temperaturdifferenz"
@@ -112,6 +120,7 @@
       }
     },
     "error": {
+      "climate_required": "Bitte mindestens ein Thermostat auswählen.",
       "zone_exists": "Eine Zone mit diesem Namen existiert bereits."
     }
   },

@@ -8,6 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.event import async_track_time_interval
 import paho.mqtt.client as mqtt_client
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers import entity_registry as er
 from .const import *
 
 import logging
@@ -24,7 +25,10 @@ class ProfileData:
     
     def update_subtopic(self, subtopic: str, value: str):
         """Updates a sub-topic value."""
-        self.data[subtopic] = value
+        if value == "":  # empty payload = topic deleted
+            self.data.pop(subtopic, None)
+        else:
+            self.data[subtopic] = value
         self.last_update = datetime.now()
         self.last_access = datetime.now()
         _LOGGER.debug(f"Topic {self.topic}: {subtopic} = {value}")
@@ -50,6 +54,9 @@ class ProfileManager:
     """Manages MQTT profiles on a topic-based basis and calc temps"""
     
     def __init__(self, hass: HomeAssistant, config_entry):
+        self._last_external = {}  # entity_id -> (temperature, time)
+        self._base_temps = {}  # zone_id -> last valid regular temperature
+        self._missing_temp = set()  # zones already reported without temperature
         self.hass = hass
         self.config_entry = config_entry
         self.profiles: Dict[str, ProfileData] = {}  # {topic: ProfileData}
@@ -199,8 +206,7 @@ class ProfileManager:
                 del self.zone_boost_tasks[zone_id]
         
             # set switch state direct
-            switch_entity_id = f"switch.{zone_id}_boost"
-            self.hass.states.async_set(switch_entity_id, "off")        
+            async_dispatcher_send(self.hass, f"zone_boost_stopped_{zone_id}")
         
             # trigger update_temps
             self.hass.async_create_task(self.update_temps())   
@@ -452,7 +458,7 @@ class ProfileManager:
         entity_mapping = {
             "mode": f"select.{zone_id}_mode",
             "profile": f"text.{zone_id}_profile",
-            "temperature_status": f"sensor.{zone_id}_temperature_status",
+            "temperature_status": f"sensor.{zone_id}_temperature_sensor",
             "manual_temp": f"number.{zone_id}_manual_temp",
             "window_delay": f"number.{zone_id}_delay",
             "priority": f"number.{zone_id}_priority",
@@ -595,26 +601,32 @@ class ProfileManager:
                 current_temp = self._get_entity_state(zone_id, "temperature_status")
                 present = self._get_entity_state(zone_id, "present")
                 
-                #default target temp
-                target_temp = 0.0  
-                
-                if not mode or mode == HeaterMode.MANUAL.value:
-                    # In manual mode, the user sets the temperature themselves.
-                    target_temp = float(manual_temp) if manual_temp else TEMP_FALLBACK
-    
-                # get topic - composed of prefix-topic/profile
-                topic = self.get_topic(zone_id)       
-                if not topic or topic in ("unknown", "unavailable", ""):
-                    target_temp = TEMP_FALLBACK
-                else:     
-                    # change mode to get the temp if not present
-                    if present == "off": 
+                topic = self.get_topic(zone_id)
+
+                # regular target temperature, None = no valid value
+                target_temp = None
+
+                if mode == HeaterMode.OFF.value:
+                    target_temp = TEMP_OFF
+                elif not mode or mode == HeaterMode.MANUAL.value:
+                    # manual mode works without a profile
+                    try:
+                        target_temp = float(manual_temp)
+                    except (TypeError, ValueError):
+                        pass
+                elif topic:
+                    # absence only replaces the profile
+                    if mode == HeaterMode.PROFIL.value and present == "off":
                         mode = HeaterExtendedMode.AWAY.value
-                        target_temp = self.get_temp(topic, mode)
-                    
-                    # Calculate target temperature from profile
-                    if mode == HeaterMode.PROFIL.value or mode == HeaterMode.HOLIDAY.value:
-                        target_temp = self.get_temp(topic, mode)
+                    value = self.get_temp(topic, mode)
+                    if value != TEMP_FALLBACK:
+                        target_temp = value
+
+                # without a valid value keep the last one (never send -1)
+                if target_temp is None:
+                    target_temp = self._base_temps.get(zone_id)
+                else:
+                    self._base_temps[zone_id] = target_temp
                 
                 # check for boost
                 if self.is_boost_active(zone_id):
@@ -638,16 +650,30 @@ class ProfileManager:
                 try:
                     current_temp = float(current_temp)
                 except (TypeError, ValueError):
-                    current_temp = 50                
+                    current_temp = None
+
+                # warn once per failure, not every minute
+                if current_temp is None:
+                    if zone_id not in self._missing_temp:
+                        _LOGGER.warning(
+                            "Zone %s: No current temperature, ignored for heating demand",
+                            zone_id)
+                        self._missing_temp.add(zone_id)
+                else:
+                    self._missing_temp.discard(zone_id)
                 
                 # get current diff < 0.0 = 0.0
-                diff = max(0.0, target_temp - current_temp)
+                if target_temp is not None and current_temp is not None:
+                    diff = max(0.0, target_temp - current_temp)
+                    temp_diff = temp_diff + prio * diff
+                    temp_count = temp_count + prio
                 
-                temp_diff = temp_diff + prio * diff
-                temp_count = temp_count + prio
-                
+                # send external (current) temperature to the thermostats
+                await self._send_external_temps(zone_id)
+
                 # update Target Temperature Sensor
-                await self._update_target_temps(zone_id, target_temp)
+                if target_temp is not None:
+                    await self._update_target_temps(zone_id, target_temp)
             
             # set global temp diff
             if temp_count > 0:
@@ -752,6 +778,81 @@ class ProfileManager:
 # ANCHOR - Set target temperature
 # -----------------------------------------------------------------------------
 
+    async def _send_external_temps(self, zone_id: str) -> None:
+        """Select the sensor source and send the external temperature."""
+        zone_data = self.config_entry.options.get("zones", {}).get(zone_id, {})
+        external = zone_data.get("temperature_entity")
+        wanted = "external" if external else "internal"
+
+        temperature = None
+        state = self.hass.states.get(f"sensor.{zone_id}_temperature_sensor")
+        if external and state:
+            try:
+                temperature = round(float(state.state), 1)
+            except ValueError:
+                pass  # no valid measurement - never send a fallback value
+
+        registry = er.async_get(self.hass)
+
+        for climate_id in zone_data.get("climate_entities", []):
+            climate = registry.async_get(climate_id)
+            if not climate or not climate.device_id:
+                continue
+
+            entities = er.async_entries_for_device(registry, climate.device_id)
+
+            # switch the thermostat between internal and external sensor
+            for entity in entities:
+                if entity.domain != "select":
+                    continue
+                current = self.hass.states.get(entity.entity_id)
+                options = current.attributes.get("options", []) if current else []
+                if {"internal", "external"} <= set(options) and current.state != wanted:
+                    try:
+                        await self.hass.services.async_call(
+                            "select", "select_option",
+                            {"entity_id": entity.entity_id, "option": wanted},
+                            blocking=True)
+                    except Exception as err:
+                        _LOGGER.error("[%s] Error setting %s to %s: %s",
+                                      zone_id, entity.entity_id, wanted, err)
+
+            if temperature is None:
+                continue
+
+            for entity in entities:
+                if entity.domain != "number" or not (
+                    "external_temperature_input" in entity.unique_id
+                    or "external_temperature_input" in entity.entity_id
+                ):
+                    continue
+
+                current = self.hass.states.get(entity.entity_id)
+                if not current or current.state == "unavailable":
+                    _LOGGER.debug("[%s] %s unavailable", zone_id, entity.entity_id)
+                    continue
+
+                # send on change, and repeat every 30 minutes
+                last = self._last_external.get(entity.entity_id)
+                now = datetime.now()
+                if (last and abs(last[0] - temperature) < 0.1
+                        and now - last[1] < timedelta(minutes=30)):
+                    continue
+
+                try:
+                    await self.hass.services.async_call(
+                        "number",
+                        "set_value",
+                        {"entity_id": entity.entity_id, "value": temperature},
+                        blocking=True,
+                    )
+                    self._last_external[entity.entity_id] = (temperature, now)
+                    _LOGGER.debug("[%s] Send current temp %.1f°C to %s",
+                                  zone_id, temperature, entity.entity_id)
+                except Exception as err:
+                    _LOGGER.error("[%s] Error sending current temp to %s: %s",
+                                  zone_id, entity.entity_id, err)
+
     async def _update_target_temps(self, zone_id: str, temperature: float) -> None:
         """Send temperature to all climate-entities."""  
         _LOGGER.debug(f"Zone {zone_id}: Updated target temp to {temperature}°C")
@@ -835,4 +936,3 @@ class ProfileManager:
         except Exception as err:
             _LOGGER.error("[%s] Error sending temperature to %s: %s",
                         zone_id, entity_id, err)
-        

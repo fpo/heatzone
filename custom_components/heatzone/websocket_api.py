@@ -24,6 +24,7 @@ async def async_setup_ws_api(hass):
     vol.Required("type"): "heatzone/get_private_config"
     })
 
+@websocket_api.require_admin
 @websocket_api.async_response
 async def handle_get_private_config(hass, connection, msg):
     """Send stored MQTT configuration from config entry."""
@@ -42,5 +43,5 @@ async def handle_get_private_config(hass, connection, msg):
         "password": data.get("mqtt_password"),
     }
 
-    _LOGGER.debug("Sending MQTT config to frontend: %s", mqtt_config)
+    _LOGGER.debug("Sending MQTT config to frontend")
     connection.send_result(msg["id"], mqtt_config)

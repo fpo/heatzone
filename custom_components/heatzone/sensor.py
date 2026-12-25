@@ -1,19 +1,13 @@
 # FIXME - create status - /config/custom_components/heatzone/sensor.py
 
 from __future__ import annotations
-import json
-from typing import Optional
-from datetime import datetime
-from homeassistant.const import EVENT_STATE_CHANGED, UnitOfTemperature
-from homeassistant.const import STATE_ON, STATE_OFF, STATE_OPEN, STATE_CLOSED, STATE_UNKNOWN
-from homeassistant.components.sensor import ( SensorEntity, SensorDeviceClass,)
-from homeassistant.components import mqtt
+from homeassistant.const import UnitOfTemperature
+from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback, Event
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.event import async_track_state_change_event
 from .entity import ZoneEntityCore
 from .const import *
 
@@ -91,7 +85,7 @@ class ZoneTargetTemperatureSensor(ZoneSensorBase):
         except Exception: 
             _LOGGER.error(
                 "Error removing the dispatcher listener for zone %s",
-                zone_id)
+                self._zone_id)
             
     async def _handle_set_temp(self, temperature):
         await self.async_set_temperature(temperature)
@@ -108,205 +102,6 @@ class ZoneTargetTemperatureSensor(ZoneSensorBase):
 # ANCHOR - Mirror sensors
 # -----------------------------------------------------------------------------
 
-class AltZoneCurrentTemperatureSensor(ZoneEntityCore, SensorEntity):
-    """Reflects the current temperature."""
-    
-    _attr_unique_suffix = "temperature_status"
-    _attr_select_suffix = "temperature_status"
-    _attr_native_unit_of_measurement = "°C"
-    _attr_icon = "mdi:thermometer"
-    _attr_name_suffix = "Actual temperature"
-    _update_temps = True
-
-    def __init__(self, hass, entry, zone_id, zone_name):
-        super().__init__(hass, entry, zone_id, zone_name)
-        self._thermostat_select_entity_id = f"select.{zone_id}_thermostat_sensor"
-        self._calibrate_entity_id = f"number.{zone_id}_temp_calibrate"
-        self._current_climate_entity_id = None
-        self._last_sent_temp = None
-    
-    @property
-    def native_value(self):
-        """Provides current temperature and sends it to the thermostat."""
-        # convert to float
-        try: 
-            temp = float(super().native_value)  # from base class
-        except (TypeError, ValueError):
-            temp = 0.0
-        
-        # apply calibration offset
-        calibration_offset = self._get_calibration_offset()
-        calibrated_temp = round(temp + calibration_offset, 1)
-        
-        # store current temp in manager (calibrated value)
-        self._manager.zone_current_temp[self._zone_id] = calibrated_temp
-        
-        # if the temperature has changed, send a message to the thermostat.
-        if calibrated_temp and calibrated_temp != self._last_sent_temp:
-            self.hass.async_create_task(self._send_external_temperature(calibrated_temp))
-            self._last_sent_temp = calibrated_temp
-        
-        return calibrated_temp
-    
-    def _get_calibration_offset(self):
-        """Get the calibration offset from the number entity."""
-        calibration_entity_id = f"number.{self._zone_id}_temp_calibrate"
-        
-        try:
-            state = self.hass.states.get(calibration_entity_id)
-            if state and state.state not in (None, "unknown", "unavailable"):
-                return float(state.state)
-        except (ValueError, TypeError):
-            pass
-        
-        return 0.0  # Default: no calibration
-    
-    
-    async def async_added_to_hass(self) -> None:
-        """Setup with thermostat listener."""
-        await super().async_added_to_hass()
-        
-        # Load initial climate entity
-        await self._update_climate_entity()
-        
-        # Thermostat change listener
-        @callback
-        def _on_thermostat_change(event: Event):
-            if event.data.get("entity_id") != self._thermostat_select_entity_id:
-                return
-            self.hass.async_create_task(self._update_climate_entity())
-        
-        self._unsub_thermostat = self.hass.bus.async_listen(
-            EVENT_STATE_CHANGED, _on_thermostat_change)
-        
-        @callback
-        def _on_calibrate_changed(event):
-            if event.data.get("entity_id") != self._calibrate_entity_id:
-                return
-            _LOGGER.debug("Calibrate Updated")
-            self.async_write_ha_state()
-
-        self._unsub_calibrate = async_track_state_change_event(
-            self.hass, [self._calibrate_entity_id], _on_calibrate_changed)
-    
-    
-    async def _update_climate_entity(self):
-        """Loads current Climate Entity from Select."""
-        select_state = self.hass.states.get(self._thermostat_select_entity_id)
-        if select_state:
-            entity_map = select_state.attributes.get("entity_map", {})
-            self._current_climate_entity_id = entity_map.get(select_state.state)
-    
-    # FIXME - Eventuell in den Manager
-    # ANCHOR - Send temperature to climate
-    async def _send_external_temperature(self, temperature: float) -> None:
-        """Sends external temperature depending on the thermostat type."""
-        if not self._current_climate_entity_id:
-            return
-        
-        _LOGGER.debug(f"Zone {self._zone_id}: "
-                      f"Sending external temperature {temperature}°C "
-                      f"to climate entity {self._current_climate_entity_id}")    
-        
-        climate_state = self.hass.states.get(self._current_climate_entity_id)
-        if not climate_state:
-            return
-        
-        # Friendly Name is available directly in the state.
-        friendly_name = climate_state.attributes.get("friendly_name")
-        device_name = self._current_climate_entity_id.replace("climate.", "")
-        
-        _LOGGER.debug(f"Zone {self._zone_id}: Climate friendly name: {friendly_name}, device name: {device_name}")
-        
-        # Fallback to device name
-        if not friendly_name:
-            friendly_name = device_name
-
-        # check if Aqara
-        temp_state = self.hass.states.get(f"number.{device_name}_external_temperature_input")
-    
-        # Model and entity ID for type recognition
-        model = climate_state.attributes.get("model", "").lower()
-        entity_id = climate_state.entity_id.lower()
-        integration = climate_state.attributes.get("integration", "").lower()
-        
-        _LOGGER.debug(f"Zone {self._zone_id}: Climate model={model}, entity_id={entity_id}, integration={integration}, is_aqara={temp_state is not None}")
-        
-        # Aqara E1 via Zigbee2MQTT
-        if temp_state is not None:
-            await self._send_external_temp_aqara_z2m(friendly_name, float(temperature))
-        
-        # Homematic
-        elif "homematic" in entity_id or "homematic" in integration:
-            await self._send_external_temp_homematic(climate_state, float(temperature))
-        
-        else:
-            _LOGGER.debug(
-                "[%s] Thermostat unterstützt keine externe Temperatur (Model: %s)",
-                self._zone_id,
-                climate_state.attributes.get("model", "unknown")
-            )
-
-    async def _send_external_temp_aqara_z2m(self, device_name: str, temperature: float) -> None:
-        """Aqara E1 via Zigbee2MQTT"""
-        try:
-            # Aqara E1 only accepts temperatures from 0-55°C and each subtopic individually!
-            temperature = max(0.0, min(55.0, temperature))
-                
-            await self.hass.services.async_call( "mqtt", "publish",
-                {
-                    "topic": f"zigbee2mqtt/{device_name}/set/child_lock",
-                    "payload": "LOCK",
-                },
-                blocking=False,
-            )
-                
-            await self.hass.services.async_call( "mqtt", "publish",
-                {
-                    "topic": f"zigbee2mqtt/{device_name}/set/sensor",
-                    "payload": "external",
-                },
-                blocking=False,
-            )                
-
-            await self.hass.services.async_call( "mqtt", "publish",
-                {
-                    "topic": f"zigbee2mqtt/{device_name}/set/external_temperature_input",
-                    "payload": round(temperature, 1),
-                },
-                blocking=False,
-            )                
-                       
-            _LOGGER.debug("[%s] Externe Temperatur %.1f°C an %s gesendet (via external_temperature_input)",
-                          self._zone_id, temperature, device_name )
-            
-        except Exception as err:
-            _LOGGER.error("[%s] MQTT Fehler: %s", self._zone_id, err)
-
-    async def _send_external_temp_homematic(self, climate_state, temperature: float) -> None:
-        """Homematic Thermostat."""
-        entity_id = climate_state.entity_id
-        
-        try:
-            await self.hass.services.async_call(
-                "homematic",
-                "set_device_value",
-                {
-                    "address": climate_state.attributes.get("address"),
-                    "channel": 1,
-                    "param": "SET_TEMPERATURE",
-                    "value": temperature
-                },
-                blocking=False
-            )
-            _LOGGER.debug(
-                "[%s] Externe Temperatur %.1f°C an Homematic (%s) gesendet",
-                self._zone_id,
-                temperature,
-                entity_id
-            )
-        except Exception as err:
-            _LOGGER.error("[%s] Homematic Fehler: %s", self._zone_id, err)
 
 # -----------------------------------------------------------------------------
 # ANCHOR - Base class for sensors monitoring a single entity from zone data
@@ -369,12 +164,35 @@ class ZoneMonitorEntitySensor(ZoneEntityCore, SensorEntity):
 class ZoneCurrentTemperatureSensor(ZoneMonitorEntitySensor):
     """Reflects the current temperature."""
     _attr_monitor_entity = "temperature_entity"
-    _attr_unique_suffix = "temperature_status"
-    _attr_select_suffix = "temperature_status"
+    _attr_unique_suffix = "temperature_sensor"
+    _attr_select_suffix = "temperature_sensor"
     _attr_native_unit_of_measurement = "°C"
     _attr_icon = "mdi:thermometer"
     _attr_name_suffix = "Actual temperature"
     _update_temps = True
+
+    async def async_added_to_hass(self):
+        """Also follow the thermostats if there is no external sensor."""
+        await super().async_added_to_hass()
+        climates = self._zone_data.get("climate_entities", [])
+        if not self._target_entity_id and climates:
+            self.async_on_remove(async_track_state_change_event(
+                self.hass, climates, self._handle_target_state_change))
+
+    def _update_state(self):
+        """External sensor if configured, else the internal one(s)."""
+        if self._target_entity_id:
+            super()._update_state()
+            return
+
+        values = []
+        for entity_id in self._zone_data.get("climate_entities", []):
+            state = self.hass.states.get(entity_id)
+            value = state.attributes.get("current_temperature") if state else None
+            if value is not None:
+                values.append(float(value))
+        self._attr_native_value = (
+            round(sum(values) / len(values), 1) if values else None)
  
 # -----------------------------------------------------------------------------
 # ANCHOR - Current Humidity Status
@@ -383,8 +201,8 @@ class ZoneCurrentTemperatureSensor(ZoneMonitorEntitySensor):
 class ZoneCurrentHumiditySensor(ZoneMonitorEntitySensor):
     """Reflects the current humidity."""
     _attr_monitor_entity = "humidity_entity"
-    _attr_unique_suffix = "humidity_status"
-    _attr_select_suffix = "humidity_status"
+    _attr_unique_suffix = "humidity_sensor"
+    _attr_select_suffix = "humidity_sensor"
     _attr_native_unit_of_measurement = "%"
     _attr_icon = "mdi:water-percent"
     _attr_name_suffix = "Humidity"
@@ -460,5 +278,4 @@ class GlobalTempDiffSensor(ZoneSensorBase):
             await self._change_mode_boiler(temperature)
           
     async def _change_mode_boiler(self, temperature: float) -> None:
-        """ChangeMode Boiler."""     
-        
+        """ChangeMode Boiler."""
