@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
-from homeassistant.const import STATE_ON, EVENT_STATE_CHANGED
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback, Event
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .entity import ZoneEntityCore
 from .const import *
@@ -62,6 +62,7 @@ class GlobalHeatingBinarySensor(ZoneEntityCore, BinarySensorEntity):
         @callback
         def _handle_heating_switch(data: dict):
             self._attr_is_on = data["demand"]
+            self._attr_extra_state_attributes = {"heating_ratio": data["ratio"]}
             self.async_write_ha_state()
         
         self._unsub_dispatcher = async_dispatcher_connect(
@@ -109,14 +110,11 @@ class ZoneWindowContactBinarySensor(ZoneEntityCore, BinarySensorEntity):
             @callback
             def _handle_window_state_change(event: Event):
                 """Handle state changes of window entities."""
-                if event.data.get("entity_id") in self._window_entities:
-                    self._update_state()
-                    self.async_write_ha_state()
+                self._update_state()
+                self.async_write_ha_state()
             
-            self._unsub = self.hass.bus.async_listen(
-                EVENT_STATE_CHANGED,
-                _handle_window_state_change
-            )
+            self._unsub = async_track_state_change_event(
+                self.hass, self._window_entities, _handle_window_state_change)
     
     async def async_will_remove_from_hass(self):
         """Run when entity will be removed from hass."""
@@ -153,4 +151,3 @@ class ZoneWindowContactBinarySensor(ZoneEntityCore, BinarySensorEntity):
     def is_on(self):
         """Return true if any window is open."""
         return self._attr_is_on
-    

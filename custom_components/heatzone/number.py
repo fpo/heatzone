@@ -24,6 +24,10 @@ async def async_setup_entry(hass, entry, async_add_entities: AddEntitiesCallback
     entities.append(GlobalBoostDurationNumber(hass, entry))
     entities.append(GlobalBoostTemperatureNumber(hass, entry))
     entities.append(GlobalHysteresisNumber(hass, entry))
+    entities.append(GlobalCycleTimeNumber(hass, entry))
+    entities.append(GlobalFullOnDiffNumber(hass, entry))
+    entities.append(GlobalMinOnTimeNumber(hass, entry))
+    entities.append(GlobalMinOffTimeNumber(hass, entry))
     
     for zone_id, zone_data in zones.items():
         zone_name = zone_data.get("name")
@@ -99,6 +103,62 @@ class GlobalHysteresisNumber(ZoneNumberBase):
     _attr_mode = NumberMode.BOX
     _attr_default_value = 0.5
     _attr_is_global = True 
+
+class GlobalCycleTimeNumber(ZoneNumberBase):
+    """Length of one heating cycle."""
+
+    _attr_name_suffix = "Cycle time"
+    _attr_unique_suffix = "cycle_time"
+    _attr_icon = "mdi:timer-sync-outline"
+    _attr_native_unit_of_measurement = "min"
+    _attr_native_min_value = 5
+    _attr_native_max_value = 60
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_default_value = 15
+    _attr_is_global = True
+
+class GlobalFullOnDiffNumber(ZoneNumberBase):
+    """Difference from which heating stays on."""
+
+    _attr_name_suffix = "Full on difference"
+    _attr_unique_suffix = "full_on_diff"
+    _attr_icon = "mdi:fire"
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_native_min_value = 0.5
+    _attr_native_max_value = 5.0
+    _attr_native_step = 0.1
+    _attr_mode = NumberMode.BOX
+    _attr_default_value = 1.5
+    _attr_is_global = True
+
+class GlobalMinOnTimeNumber(ZoneNumberBase):
+    """Minimum run time."""
+
+    _attr_name_suffix = "Minimum on time"
+    _attr_unique_suffix = "min_on_time"
+    _attr_icon = "mdi:timer-play-outline"
+    _attr_native_unit_of_measurement = "min"
+    _attr_native_min_value = 1
+    _attr_native_max_value = 15
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_default_value = 4
+    _attr_is_global = True
+
+class GlobalMinOffTimeNumber(ZoneNumberBase):
+    """Minimum pause."""
+
+    _attr_name_suffix = "Minimum off time"
+    _attr_unique_suffix = "min_off_time"
+    _attr_icon = "mdi:timer-pause-outline"
+    _attr_native_unit_of_measurement = "min"
+    _attr_native_min_value = 1
+    _attr_native_max_value = 15
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_default_value = 4
+    _attr_is_global = True
 
 # -----------------------------------------------------------------------------
 # ANCHOR - Zone numbers

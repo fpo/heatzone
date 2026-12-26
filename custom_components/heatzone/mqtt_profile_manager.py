@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.util import dt as dt_util
 from homeassistant.components import mqtt
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers import entity_registry as er
@@ -63,7 +64,8 @@ class ProfileManager:
         self.config_entry = config_entry
         self.profiles: Dict[str, ProfileData] = {}  # {topic: ProfileData}
         self.subscribed_topics: Dict[str, callable] = {}  # {topic: unsubscribe}
-        self.zone_last_temps: Dict[str, float] = {} 
+        self.zone_last_temps: Dict[str, float] = {}  # shown by the target sensor
+        self._sent_temps = {}  # climate entity_id -> successfully sent temperature
         # {zone_id: {"active": bool, "until": datetime, "temp": float}}
         self.zone_boost_data: Dict[str, dict] = {} 
         self.zone_boost_tasks: Dict[str, asyncio.Task] = {}
@@ -74,7 +76,14 @@ class ProfileManager:
         self.global_temp_diff = None
     
         self.global_temp_diff: Optional[float] = 0.0
-        self.global_heating_demand = False
+        self.global_heating_demand = False  # output: heating on/off
+        self._heating_active = False        # is heat needed at all?
+        self._heating_ratio = 0.0           # 0.0 - 1.0
+        self._cycle_start = None
+        self._cycle_on = timedelta()
+        self._cycle_ratio = 0.0
+        self._last_switch = None
+        self._heating_unsub = None
         
         self._startup_complete = False
         self._update_lock = asyncio.Lock()
@@ -262,6 +271,8 @@ class ProfileManager:
         self._startup_complete = True
     
         # Start polling timer (every 60 seconds)
+        self._heating_unsub = async_track_time_interval(
+            self.hass, self._control_heating, timedelta(seconds=30))
         self._polling_unsub = async_track_time_interval(
             self.hass,
             self.update_temps,
@@ -284,6 +295,9 @@ class ProfileManager:
                 timer()
         self.zone_window_timers.clear()
         
+        if self._heating_unsub:
+            self._heating_unsub()
+            self._heating_unsub = None
         if self._polling_unsub:
             self._polling_unsub()
             self._polling_unsub = None
@@ -392,30 +406,71 @@ class ProfileManager:
             self.global_temp_diff = temp
             _LOGGER.debug(f"Update Temp Diff {temp}")
         
-        # Check heating demand with hysteresis
-        hysteresis = self._get_global_hysteresis()
-        current_demand = self.global_heating_demand
-        new_demand = current_demand
-        
-        # Hysteresis-logic
-        if not current_demand and temp > hysteresis:
-            # Switch-on: Difference across hysteresis
-            new_demand = True
-            _LOGGER.info("Global Heating ON: Δ=%.2f°C > %.2f°C", temp, hysteresis)
-        
-        elif current_demand and temp <= 0:
-            # Switch-off: Difference <= 0
-            new_demand = False
-            _LOGGER.info("Global Heating OFF: Δ=%.2f°C <= 0°C", temp)
-        
-        # Change state if necessary
-        if new_demand != current_demand:
-            self.global_heating_demand = new_demand
-            async_dispatcher_send(
-                self.hass,
-                f"{DOMAIN}_heating_switch",
-                {"demand": new_demand}
-            )
+        self._control_heating()
+
+    @callback
+    def _control_heating(self, now=None):
+        """Time proportional on/off control of the heating."""
+        now = now or dt_util.utcnow()
+        diff = self.global_temp_diff
+
+        # start above the hysteresis, stop when all targets are reached
+        if diff <= 0:
+            self._heating_active = False
+        elif diff > self._get_global_hysteresis():
+            self._heating_active = True
+
+        ratio = 0.0
+        if self._heating_active:
+            full = self._get_global_number("full_on_diff", 1.5)
+            ratio = min(1.0, diff / full)
+
+        min_on = timedelta(minutes=self._get_global_number("min_on_time", 4))
+        min_off = timedelta(minutes=self._get_global_number("min_off_time", 4))
+
+        if ratio <= 0 or ratio >= 1:
+            self._cycle_start = None
+            want = ratio >= 1
+        else:
+            cycle = timedelta(minutes=self._get_global_number("cycle_time", 15))
+            # new cycle if the old one is over or much more heat is needed
+            if (self._cycle_start is None
+                    or now - self._cycle_start >= cycle
+                    or ratio - self._cycle_ratio >= 0.25):
+                self._cycle_start = now
+                self._cycle_ratio = ratio
+                self._cycle_on = max(min_on, min(cycle - min_off, cycle * ratio))
+            want = now - self._cycle_start < self._cycle_on
+
+        # respect minimum on and off times
+        if want != self.global_heating_demand and self._last_switch is not None:
+            minimum = min_on if self.global_heating_demand else min_off
+            if now - self._last_switch < minimum:
+                want = self.global_heating_demand
+
+        if want == self.global_heating_demand and ratio == self._heating_ratio:
+            return
+
+        if want != self.global_heating_demand:
+            self._last_switch = now
+            _LOGGER.info("Global Heating %s: diff=%.1f°C, ratio=%d%%",
+                         "ON" if want else "OFF", diff, round(ratio * 100))
+
+        self.global_heating_demand = want
+        self._heating_ratio = ratio
+        async_dispatcher_send(
+            self.hass,
+            f"{DOMAIN}_heating_switch",
+            {"demand": want, "ratio": round(ratio * 100)},
+        )
+
+    def _get_global_number(self, key: str, default: float) -> float:
+        """Read a global number entity."""
+        state = self.hass.states.get(f"number.global_{key}")
+        try:
+            return float(state.state)
+        except (AttributeError, TypeError, ValueError):
+            return default
     
     def _get_global_hysteresis(self) -> float:
         """Get global hysteresis from number entity."""
@@ -765,40 +820,29 @@ class ProfileManager:
             _LOGGER.warning("[%s] Zone not found in config", zone_id)
             return
         
-        # check if changed
+        # update the target sensor only if changed
         last_temp = self.zone_last_temps.get(zone_id)
-        if last_temp is not None and abs(last_temp - temperature) < 0.1:
-            _LOGGER.debug(f"Zone {zone_id}: Temp unchanged ({temperature}°C), skipping update")
-            return        
-        
-        # use dispatcher to set tarrget sensor
-        async_dispatcher_send(self.hass, f"zone_target_temp_update_{zone_id}", temperature)
-        
-        self.zone_last_temps[zone_id] = temperature
-        
-        climate_entities = zone_data.get("climate_entities", [])
-        
-        if not climate_entities:
-            _LOGGER.debug("[%s] No climate entities configured", zone_id)
-            return
-        
-        _LOGGER.info("[%s] Sending temperature %.1f°C to %d climate entities", 
-                    zone_id, temperature, len(climate_entities))
-        
-        # Send temperature to all climate entities
-        tasks = []
-        for entity_id in climate_entities:
-            tasks.append(self._send_to_climate_entity(zone_id, entity_id, temperature))
-        
-        # Execute all tasks concurrently
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-                 
+        if last_temp is None or abs(last_temp - temperature) >= 0.1:
+            async_dispatcher_send(self.hass, f"zone_target_temp_update_{zone_id}", temperature)
+            self.zone_last_temps[zone_id] = temperature
+
+        # send to every thermostat which has not got this value yet,
+        # so failed transmissions are repeated with the next update
+        pending = [
+            entity_id for entity_id in zone_data.get("climate_entities", [])
+            if entity_id not in self._sent_temps
+            or abs(self._sent_temps[entity_id] - temperature) >= 0.1
+        ]
+        if pending:
+            await asyncio.gather(*(
+                self._send_to_climate_entity(zone_id, entity_id, temperature)
+                for entity_id in pending), return_exceptions=True)
+
     async def _send_to_climate_entity(self, zone_id: str, entity_id: str, temperature: float) -> None:
         """Send target temp to climate entity."""
         climate_state = self.hass.states.get(entity_id)
         
-        if not climate_state:
+        if not climate_state or climate_state.state == "unavailable":
             _LOGGER.warning(
                 "[%s] Climate entity %s does not exists or is unavailable.",
                 zone_id, entity_id      
@@ -830,8 +874,10 @@ class ProfileManager:
                     "entity_id": entity_id,
                     "temperature": clamped_temperature
                 },
-                blocking=False
+                blocking=True
             )
+            # remember only successful transmissions
+            self._sent_temps[entity_id] = temperature
             _LOGGER.debug("[%s] Temperature %.1f°C send to %s",
                         zone_id, clamped_temperature, entity_id)
         except Exception as err:
