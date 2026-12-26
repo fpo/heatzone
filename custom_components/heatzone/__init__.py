@@ -1,11 +1,8 @@
 # /config/custom_components/heatzone/__init__.py
 
-import os
-from pathlib import Path
-import shutil
-from homeassistant.components.http import StaticPathConfig
-from homeassistant.components import frontend
+from homeassistant.components import mqtt
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from .mqtt_profile_manager import ProfileManager
@@ -20,6 +17,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up from a config entry."""
     
     hass.data.setdefault(DOMAIN, {})
+
+    # wait for the MQTT integration, otherwise HA retries later
+    if not await mqtt.async_wait_for_mqtt_client(hass):
+        raise ConfigEntryNotReady("MQTT integration is not available")
+
+    # remove the old broker credentials from the config entry
+    data = {k: v for k, v in entry.data.items() if not k.startswith("mqtt_")}
+    if len(data) != len(entry.data):
+        hass.config_entries.async_update_entry(entry, data=data)
     
     # Get all zones from options (only zone_id and name)
     zones = entry.options.get("zones", {})
@@ -29,17 +35,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     
     # store data
     hass.data[DOMAIN][entry.entry_id] = {
-        "mqtt_config": {
-            "host": entry.data.get("mqtt_host"),
-            "port": entry.data.get("mqtt_port", 1883),
-            "user": entry.data.get("mqtt_user", ""),
-            "password": entry.data.get("mqtt_password", ""),
-        },
         "zones": zones,
     }
-    
-    # copy paho-mqtt.js to www-folder
-    await _copy_mqtt_js(hass)
     
     # Profile Manager is loading but not yet starting.
     profile_manager = ProfileManager(hass, entry)
@@ -155,27 +152,6 @@ async def async_remove_config_entry_device(
     return True
 
 
-async def _copy_mqtt_js(hass: HomeAssistant) -> None:
-    """Copy paho-mqtt.js to www folder."""
-    try:
-        source = Path(__file__).parent / "www" / "paho-mqtt.js"
-        www_dir = Path(hass.config.path("www"))
-        target = www_dir / "paho-mqtt.js"
-        
-        # www-Ordner erstellen falls nicht vorhanden
-        www_dir.mkdir(exist_ok=True)
-        
-        # Datei kopieren (überschreibt alte Version)
-        if source.exists():
-            await hass.async_add_executor_job(shutil.copy2, source, target)
-            _LOGGER.info("paho-mqtt.js copied to %s", target)
-        else:
-            _LOGGER.error("paho-mqtt.js not found in %s", source)
-            
-    except Exception as err:
-        _LOGGER.error("Error copying paho-mqtt.js: %s", err)
-
-
 async def async_setup(hass, config):
     """Set up HeatZone integration and serve custom card."""
     
@@ -187,5 +163,3 @@ async def async_setup(hass, config):
     _LOGGER.info("HeatZone WebSocket API initialized successfully.")
 
     return True
-
-

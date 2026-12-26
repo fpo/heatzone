@@ -8,152 +8,50 @@ import {
 const FRONT_CARD_HEIGHT = 1019;
 const BACK_CARD_HEIGHT = 691;
 
-// MQTT Client using Paho MQTT
+// MQTT über Home Assistant (keine eigenen Zugangsdaten nötig)
 class MQTTClient {
-  constructor(config, onMessage) {
-    this.config = config;
+  constructor(hass, topic, onMessage) {
+    this.hass = hass;
+    this.topic = topic;
     this.onMessage = onMessage;
-    this.client = null;
+    this.unsubscribe = null;
     this.connected = false;
-    this.isInitialized = false;
-    this.subscribedTopics = [];
-    this._configReady = false;
-
-    // Topics als Property
-    this.topics = [
-      "Temp1",
-      "Temp2",
-      "Temp3",
-      "Temp4",
-      "TempAway",
-      "TempHoliday",
-      "Activated",
-      "Day1",
-      "Day2",
-      "Day3",
-      "Day4",
-      "Day5",
-      "Day6",
-      "Day7",
-    ];
   }
 
   async connect() {
-    return new Promise((resolve, reject) => {
-      try {
-        const clientId = `ha-heating-${Math.random().toString(16).substr(2, 8)}`;
-        this.client = new Paho.Client(
-          this.config.mqtt_host,
-          Number(this.config.mqtt_port),
-          clientId
-        );
-
-        this.client.onConnectionLost = (responseObject) => {
-          if (responseObject.errorCode !== 0 && this.connected) {
-            console.log("[MQTT] Connection Lost:", responseObject.errorMessage);
-            this.connected = false;
-          }
-        };
-
-        this.client.onMessageArrived = (message) => {
-          if (this.onMessage) {
-            this.onMessage(message.destinationName, message.payloadString);
-          }
-        };
-
-        const connectOptions = {
-          onSuccess: () => {
-            //console.log("[MQTT] Connected");
-            this.connected = true;
-            this.subscribeToTopics();
-            resolve();
-          },
-          onFailure: (err) => {
-            console.error("[MQTT] Connection Failed:", err);
-            reject(err);
-          },
-          userName: this.config.mqtt_user,
-          password: this.config.mqtt_password,
-          useSSL: false,
-        };
-
-        this.client.connect(connectOptions);
-      } catch (err) {
-        reject(err);
-      }
-    });
+    this.unsubscribe = await this.hass.connection.subscribeMessage(
+      (msg) => this.onMessage(msg.topic, msg.payload),
+      { type: "heatzone/subscribe_profile", topic: this.topic }
+    );
+    this.connected = true;
   }
 
-  subscribeToTopics() {
-    if (!this.client || !this.client.isConnected()) {
-      console.warn('[MQTT] Cannot subscribe - client not connected');
-      return;
-    }
-
-    this.subscribedTopics = [];
-
-    this.topics.forEach((subtopic) => {
-      const fullTopic = `${this.config.topic}/${subtopic}`;
-      try {
-        this.client.subscribe(fullTopic);
-        this.subscribedTopics.push(fullTopic);
-      } catch (e) {
-        console.error(`[MQTT] Failed to subscribe to ${fullTopic}:`, e);
-      }
+  _send(subtopic, payload) {
+    return this.hass.callService("mqtt", "publish", {
+      topic: `${this.topic}/${subtopic}`,
+      payload,
+      qos: 1,
+      retain: true,
     });
-  }
-
-
-  unsubscribeFromTopics() {
-    if (!this.client || !this.client.isConnected()) {
-      return;
-    }
-
-    if (this.subscribedTopics && this.subscribedTopics.length > 0) {
-      this.subscribedTopics.forEach((topic) => {
-        try {
-          this.client.unsubscribe(topic);
-          // console.log("[MQTT] Unsubscribed from:", topic);
-        } catch (e) {
-          console.error(`[MQTT] Failed to unsubscribe from ${topic}:`, e);
-        }
-      });
-      this.subscribedTopics = [];
-    }
   }
 
   publish(subtopic, payload) {
-    if (!this.connected || !this.client) {
-      console.warn("[MQTT] not connected");
-      return;
-    }
-
-    // Topic wird aus config.topic + "/" + config.profile + "/" + subtopic zusammengesetzt
-    const fullTopic = `${this.config.topic}/${subtopic}`;
-    const message = new Paho.Message(JSON.stringify(payload));
-    message.destinationName = fullTopic;
-    message.retained = true;
-    // console.log("[MQTT] Publishing to:", fullTopic, payload);
-    this.client.send(message);
+    this._send(subtopic, JSON.stringify(payload));
   }
 
   // Leere retained-Nachricht = Topic wird im Broker gelöscht
   removeAll() {
-    this.unsubscribeFromTopics();
-    this.topics.forEach((subtopic) => {
-      const message = new Paho.Message("");
-      message.destinationName = `${this.config.topic}/${subtopic}`;
-      message.retained = true;
-      this.client.send(message);
-    });
+    this.disconnect();
+    [
+      "Temp1", "Temp2", "Temp3", "Temp4", "TempAway", "TempHoliday", "Activated",
+      "Day1", "Day2", "Day3", "Day4", "Day5", "Day6", "Day7",
+    ].forEach((subtopic) => this._send(subtopic, ""));
   }
 
   disconnect() {
-    if (this.client && this.connected) {
-      this.unsubscribeFromTopics();
-      this.client.disconnect();
-      this.connected = false;
-    }
+    if (this.unsubscribe) this.unsubscribe();
+    this.unsubscribe = null;
+    this.connected = false;
   }
 }
 
@@ -266,10 +164,6 @@ class HeatingProfileCard extends LitElement {
       isInitialized: { type: Boolean }, 
       isDrawing: { type: Boolean },
       drawStart: { type: Object },
-      mqttHost: { type: String },
-      mqttPort: { type: Number },
-      mqttUser: { type: String },
-      mqttPassword: { type: String },
       _configReady: { type: Boolean },
     };
   }
@@ -620,13 +514,6 @@ class HeatingProfileCard extends LitElement {
       .map(() => Array(96).fill(0));
     
     this.mqttClient = null;
-    this.ws = null;
-    
-    // MQTT-Zugangsdaten als Properties
-    this.mqttHost = null;
-    this.mqttPort = null;
-    this.mqttUser = null;
-    this.mqttPassword = null;
   }
 
   // ANCHOR - setConfig
@@ -676,7 +563,7 @@ class HeatingProfileCard extends LitElement {
     }
     
     try {
-      await this.loadPrivateConfig();
+      await this.connectMQTT();
     } catch (err) {
       console.error("[HeatingProfileCard] Initialization failed:", err);
       this.isInitialized = true;
@@ -701,211 +588,21 @@ class HeatingProfileCard extends LitElement {
     this.dispatchEvent(event);
   }
 
-  async loadPrivateConfig() {
-
-    // Stellen Sie sicher, dass 'this.hass' verfügbar und authentifiziert ist.
-    if (!this.hass || !this.hass.auth || !this.hass.auth.data) {
-        console.error("[WebAPI] Home Assistant Auth object is not available.");
-        return Promise.reject("HA Auth object missing.");
-    }
-
-    // ➡️ Neuen Token direkt aus dem HA-Objekt abrufen
-    const accessToken = this.hass.auth.data.access_token;
-
-
-    return new Promise((resolve, reject) => {
-      try {
-        // Verwende den aktuellen Host von Home Assistant
-        const wsUrl = `ws://${location.host}/api/websocket`;
-        //console.log("[WebAPI] Connecting to:", wsUrl);
-        this.ws = new WebSocket(wsUrl);
-        
-        this.ws.onmessage = async (e) => {
-          const msg = JSON.parse(e.data);
-          //console.log("[WebAPI] Message:", msg);
-          
-          if (msg.type === "auth_required") {
-            //console.log("[WebAPI] Authenticating...");
-            this.ws.send(JSON.stringify({ 
-              type: "auth", 
-              access_token: accessToken 
-            }));
-          } else if (msg.type === "auth_ok") {
-            //console.log("[WebAPI] Auth successful, requesting config...");
-            this.ws.send(JSON.stringify({ 
-              id: 1, 
-              type: "heatzone/get_private_config" 
-            }));
-          } else if (msg.id === 1 && msg.type === "result") {
-            //console.log("[WebAPI] Config received:", msg.result);
-            const privateConfig = msg.result;
-            
-            // Speichere die MQTT-Konfiguration in Properties (nicht in config)
-            this.mqttHost = privateConfig.mqtt_host || privateConfig.host;
-            this.mqttPort = privateConfig.mqtt_port || privateConfig.websocket_port;
-            this.mqttUser = privateConfig.mqtt_user || privateConfig.username || privateConfig.user;
-            this.mqttPassword = privateConfig.mqtt_password || privateConfig.password;
-            
-            // Topic kann in config bleiben, falls es überschrieben werden soll
-            if (privateConfig.topic && !this.config.topic) {
-              this.config.topic = privateConfig.topic;
-            }
-            
-            //console.log("[WebAPI] MQTT credentials loaded");
-            
-            // Verbinde mit MQTT
-            await this.connectMQTT();
-            resolve();
-          } else if (msg.id === 1 && !msg.success) {
-            console.error("[WebAPI] Failed to get config:", msg.error);
-            this.isInitialized = true;
-            this.requestUpdate();
-            reject(new Error(msg.error?.message || "Unknown error"));
-          }
-        };
-        
-        this.ws.onerror = (err) => {
-          console.error("[WebAPI] WebSocket error:", err);
-          this.isInitialized = true;
-          this.requestUpdate();
-          reject(err);
-        };
-        
-        this.ws.onclose = () => {
-          // console.log("[WebAPI] WebSocket closed");
-        };
-        
-      } catch (err) {
-        console.error("[WebAPI] Exception:", err);
-        this.isInitialized = true;
-        this.requestUpdate();
-        reject(err);
-      }
-    });
-  }
-
   async connectMQTT() {
-    if (this.mqttHost && this.config && this.config.topic && this.config.profile) {
-    
-      if (typeof window.Paho === 'undefined') {
-        try {
-          //console.log("[MQTT] Attempting to load Paho from local path.");
-          await this.loadScript("/local/paho-mqtt.js");
-        } catch (e) {
-          console.warn("[MQTT] Failed to load local Paho. Falling back to CDN.", e);
-          try {
-            await this.loadScript("https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js");
-          } catch (err) {
-            console.error("[MQTT] Failed to load Paho from both local and CDN.", err);
-            this.mqttConnected = false;
-            this.isInitialized = true;
-            this.requestUpdate();
-            return;
-          }
-        }
-        
-        try {
-          await this.waitForPaho();
-        } catch (err) {
-          console.error("[MQTT] Paho loaded but Client not available", err);
-          this.mqttConnected = false;
-          this.isInitialized = true;
-          this.requestUpdate();
-          return;
-        }
-      } else {
-        try {
-          await this.waitForPaho();
-        } catch (err) {
-          console.error("[MQTT] Paho exists but Client not available", err);
-          this.mqttConnected = false;
-          this.isInitialized = true;
-          this.requestUpdate();
-          return;
-        }
-      }
-      
-      this.isInitialized = true;
-
+    if (this.config.topic && this.config.profile) {
+      const topic = `${this.config.topic}/${this.config.profile}`.toLowerCase();
+      const client = new MQTTClient(this.hass, topic, this.handleMQTTMessage.bind(this));
       try {
-        // Erstelle Config-Objekt für MQTTClient aus Properties
-        // Topic wird aus config.topic + "/" + config.profile zusammengesetzt
-        const mqttConfig = {
-          mqtt_host: this.mqttHost,
-          mqtt_port: this.mqttPort,
-          mqtt_user: this.mqttUser,
-          mqtt_password: this.mqttPassword,
-          topic: (`${this.config.topic}/${this.config.profile}`).toLowerCase(),
-        };
-        
-        // console.log("[MQTT] Connecting with topic:", mqttConfig.topic);
-        
-        const client = new MQTTClient(mqttConfig, this.handleMQTTMessage.bind(this));
         await client.connect();
         this.mqttClient = client;
         this.mqttConnected = true;
-        this.requestUpdate();
       } catch (err) {
-        console.error("Failed to connect to MQTT:", err);
+        console.error("Failed to subscribe to the profile:", err);
         this.mqttConnected = false;
-        this.requestUpdate();
       }
-    } else {
-      this.isInitialized = true;
-      this.requestUpdate();
     }
-  }
-
-  waitForPaho(maxAttempts = 100, interval = 50) {
-    return new Promise((resolve, reject) => {
-      let attempts = 0;
-      
-      const checkPaho = () => {
-        attempts++;
-        
-        if (typeof window.Paho !== 'undefined' && 
-            typeof window.Paho.Client === 'function') {
-          //console.log("[MQTT] Paho.Client is now available after", attempts, "attempts");
-          resolve();
-        } else if (attempts >= maxAttempts) {
-          console.error("[MQTT] Timeout after", attempts, "attempts. Paho state:", 
-                      typeof window.Paho, 
-                      window.Paho ? typeof window.Paho.Client : 'N/A');
-          reject(new Error("Timeout waiting for Paho.Client"));
-        } else {
-          setTimeout(checkPaho, interval);
-        }
-      };
-      
-      checkPaho();
-    });
-  }
-  
-  loadScript(src) {
-    return new Promise((resolve, reject) => {
-      const existing = document.querySelector(`script[src="${src}"]`);
-      if (existing) {
-        //console.log("[MQTT] Script already exists:", src);
-        resolve();
-        return;
-      }
-      
-      const script = document.createElement("script");
-      script.src = src;
-      script.type = "text/javascript";
-      
-      script.onload = () => {
-        //console.log("[MQTT] Script loaded successfully:", src);
-        resolve();
-      };
-      
-      script.onerror = (error) => {
-        console.error("[MQTT] Failed to load script:", src, error);
-        reject(new Error(`Failed to load script: ${src}`));
-      };
-      
-      document.head.appendChild(script);
-    });
+    this.isInitialized = true;
+    this.requestUpdate();
   }
 
   handleMQTTMessage(topic, message) {
@@ -977,9 +674,6 @@ class HeatingProfileCard extends LitElement {
       this.mqttClient.disconnect();      
     }
 
-    if (this.ws) {
-      this.ws.close();
-    }
     
   }
 
@@ -1050,6 +744,8 @@ class HeatingProfileCard extends LitElement {
 
   handleSave() {
     this.publishToMQTT();
+    // ohne Verbindung offen lassen, damit die Eingaben nicht verloren gehen
+    if (this.mqttConnected) this._handleDialogClose();
   }
 
   async deleteProfile() {
@@ -1560,7 +1256,7 @@ window.customCards.push({
 });
 
 console.info(
-  "%c HEATZONE-PROFILE-CARD %c 0.9.0 ",
+  "%c HEATZONE-PROFILE-CARD %c 1.0.1 HA-MQTT ",
   "color: white; background: coral; font-weight: 700;",
   "color: coral; background: white; font-weight: 700;"
 );

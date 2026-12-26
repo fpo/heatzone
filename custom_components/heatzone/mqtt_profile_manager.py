@@ -4,12 +4,14 @@ import json
 import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, Dict
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
-import paho.mqtt.client as mqtt_client
+from homeassistant.components import mqtt
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers import entity_registry as er
 from .const import *
+
+TEMP_WINDOW_OPEN = 5.0  # target temperature while a window is open
 
 import logging
 _LOGGER = logging.getLogger(__name__)
@@ -60,8 +62,7 @@ class ProfileManager:
         self.hass = hass
         self.config_entry = config_entry
         self.profiles: Dict[str, ProfileData] = {}  # {topic: ProfileData}
-        self.subscribed_topics: Dict[str, list] = {} 
-         # {topic: [full_topics]}
+        self.subscribed_topics: Dict[str, callable] = {}  # {topic: unsubscribe}
         self.zone_last_temps: Dict[str, float] = {} 
         # {zone_id: {"active": bool, "until": datetime, "temp": float}}
         self.zone_boost_data: Dict[str, dict] = {} 
@@ -72,9 +73,6 @@ class ProfileManager:
         self.zone_entity_values: Dict[str, dict]
         self.global_temp_diff = None
     
-        self._mqtt_client = None
-        self._mqtt_connected = False
-        self.retrys = 0
         self.global_temp_diff: Optional[float] = 0.0
         self.global_heating_demand = False
         
@@ -259,9 +257,6 @@ class ProfileManager:
         """Starts the profile manager."""
         _LOGGER.info("Starting MQTT Profile Manager")
         
-        self.retrys = 0
-        await self._setup_mqtt()
-        
         # Wait until all entities are ready.
         await asyncio.sleep(5)
         self._startup_complete = True
@@ -293,94 +288,10 @@ class ProfileManager:
             self._polling_unsub()
             self._polling_unsub = None
         
-        if self._mqtt_client:
-            try:
-                self._mqtt_client.loop_stop()
-                self._mqtt_client.disconnect()
-            except Exception:
-                pass
-            self._mqtt_client = None
-            self._mqtt_connected = False
+        # remove all MQTT subscriptions
+        for topic in list(self.subscribed_topics):
+            await self._unsubscribe_profile(topic)
  
-# -----------------------------------------------------------------------------
-# ANCHOR - mqtt setup und Callbacks
-# ----------------------------------------------------------------------------- 
- 
-    async def _setup_mqtt(self):
-        """Set up MQTT client using credentials from Config."""
-        mqtt_config = self.config_entry.data
-        
-        host = mqtt_config.get("mqtt_host", MQTT_HOST)
-        port = mqtt_config.get("mqtt_port", MQTT_WEBSOCKET_PORT)
-        user = mqtt_config.get("mqtt_user", MQTT_USER)
-        password = mqtt_config.get("mqtt_password", MQTT_PASSWORD)
-        
-        self.retrys = 0
-        client_id = f"{DOMAIN}_{self.config_entry.entry_id}"
-        
-        self._mqtt_client = mqtt_client.Client(client_id=client_id)
-        
-        if user:
-            self._mqtt_client.username_pw_set(user, password)
-        
-        self._mqtt_client.on_connect = self._on_mqtt_connect
-        self._mqtt_client.on_message = self._on_mqtt_message
-        self._mqtt_client.on_disconnect = self._on_mqtt_disconnect
-        
-        try:
-            _LOGGER.info(f"Connecting to MQTT broker {host}:{port}")
-            self._mqtt_client.connect(host, port, 60)
-            self._mqtt_client.loop_start()
-        except Exception as e:
-            _LOGGER.error(f"Failed to connect to MQTT broker: {e}")
-    
-    def _on_mqtt_connect(self, client, userdata, flags, rc):
-        """Callback if MQTT connection is established."""
-        if rc == 0:
-            _LOGGER.info("Connected to MQTT broker")
-            self._mqtt_connected = True
-            self.retrys = 0
-            # Alle bereits registrierten Profile neu subscriben
-            self.hass.loop.call_soon_threadsafe(
-                lambda: self.hass.async_create_task(self._resubscribe_all())
-            )
-        else:
-            _LOGGER.error(f"MQTT connection failed with code {rc}")
-            self._mqtt_connected = False
-    
-    def _on_mqtt_disconnect(self, client, userdata, rc):
-        """Callback if the MQTT connection is disconnected."""
-        _LOGGER.warning(f"Disconnected from MQTT broker (code {rc})")
-        self._mqtt_connected = False
-        if rc != 0:
-            self.retrys += 1
-            if self.retrys >= MAX_RETRYS:
-                _LOGGER.error("Max MQTT reconnection attempts reached, giving up.")
-                try:
-                    client.loop_stop()
-                    self._mqtt_client = None
-                except Exception as e:
-                    _LOGGER.warning(f"Failed to stop MQTT loop after error: {e}")
-    
-    def _on_mqtt_message(self, client, userdata, msg):
-        """Callback if an MQTT message is received."""
-        full_topic = msg.topic
-        payload = msg.payload.decode('utf-8')
-        
-        def process_message():
-            for topic, profile in self.profiles.items():
-                if full_topic.startswith(topic + "/"):
-                    subtopic = full_topic.split('/')[-1]
-                    profile.update_subtopic(subtopic, payload)
-                    break
-        
-        self.hass.loop.call_soon_threadsafe(process_message)
-    
-    async def _resubscribe_all(self):
-        """Subscribes to all already registered profiles again."""
-        for topic in list(self.profiles.keys()):
-            await self._subscribe_profile(topic)
-    
 # -----------------------------------------------------------------------------
 # ANCHOR - Profile Management
 # -----------------------------------------------------------------------------
@@ -411,36 +322,31 @@ class ProfileManager:
         _LOGGER.info(f"Removed profile for topic: {topic}")
     
     async def _subscribe_profile(self, topic: str):
-        """Subscribe to all subtopics for a profile."""
-        if not self._mqtt_connected:
-            _LOGGER.warning("MQTT not connected, cannot subscribe")
-            return
-        
+        """Subscribe to all subtopics of a profile via the HA MQTT integration."""
         if topic in self.subscribed_topics:
-            _LOGGER.debug(f"Topic {topic} already subscribed")
             return
-        
-        full_topics = []
-        for subtopic in PROFILE_SUBTOPICS:
-            full_topic = f"{topic}/{subtopic}"
-            self._mqtt_client.subscribe(full_topic, qos=1)
-            full_topics.append(full_topic)
-            _LOGGER.debug(f"Subscribed to {full_topic}")
-        
-        self.subscribed_topics[topic] = full_topics
-        _LOGGER.info(f"Topic {topic}: Subscribed to {len(full_topics)} sub-topics")
-    
+
+        @callback
+        def _message_received(msg):
+            profile = self.profiles.get(topic)
+            subtopic = msg.topic.rsplit("/", 1)[-1]
+            if profile and subtopic in PROFILE_SUBTOPICS:
+                profile.update_subtopic(subtopic, msg.payload)
+
+        try:
+            self.subscribed_topics[topic] = await mqtt.async_subscribe(
+                self.hass, f"{topic}/+", _message_received, qos=1)
+            _LOGGER.info("Subscribed to %s", topic)
+        except Exception as err:
+            self.profiles.pop(topic, None)  # try again with the next update
+            _LOGGER.error("Cannot subscribe to %s: %s", topic, err)
+
     async def _unsubscribe_profile(self, topic: str):
-        """Unsubscribed from all sub-topics for a profile."""
-        if topic not in self.subscribed_topics:
-            return
-        
-        for full_topic in self.subscribed_topics[topic]:
-            self._mqtt_client.unsubscribe(full_topic)
-            _LOGGER.debug(f"Unsubscribed from {full_topic}")
-        
-        del self.subscribed_topics[topic]
-        _LOGGER.info(f"Topic {topic}: Unsubscribed all sub-topics")  
+        """Unsubscribe from a profile."""
+        unsubscribe = self.subscribed_topics.pop(topic, None)
+        if unsubscribe:
+            unsubscribe()
+            _LOGGER.info("Unsubscribed from %s", topic)
 
 # -----------------------------------------------------------------------------
 # ANCHOR - Temperature Calculation
@@ -479,14 +385,12 @@ class ProfileManager:
         """Update temp diff sensor and check heating demand with hysteresis."""
         last_temp = self.global_temp_diff
         
-        # Update temp diff sensor only if changed
-        if last_temp is not None and abs(last_temp - temp) < 0.1:
-            _LOGGER.debug(f"Global Temp diff unchanged ({temp}°C), skipping update")
-            return
-        
-        async_dispatcher_send(self.hass, f"{DOMAIN}_global_temp_diff_update", temp)
-        self.global_temp_diff = temp
-        _LOGGER.debug(f"Update Temp Diff {temp}")
+        # update the sensor only if changed, but always check the demand,
+        # because the hysteresis may have been changed
+        if last_temp != temp:
+            async_dispatcher_send(self.hass, f"{DOMAIN}_global_temp_diff_update", temp)
+            self.global_temp_diff = temp
+            _LOGGER.debug(f"Update Temp Diff {temp}")
         
         # Check heating demand with hysteresis
         hysteresis = self._get_global_hysteresis()
@@ -590,7 +494,6 @@ class ProfileManager:
                     await self.add_profile(topic)
             
             temp_diff = 0.0
-            temp_count = 0
             
             # Calculate target temperatures for zones in profile mode
             for zone_id in zone_ids:
@@ -637,8 +540,8 @@ class ProfileManager:
                         
                 # Check for an open window (Only if the lock time has expired!)
                 if self.is_window_open(zone_id) and not self.is_window_delay_active(zone_id):
-                    target_temp = 0.0
-                    _LOGGER.debug(f"Zone {zone_id}: Window open (delay expired), using 0°C")
+                    target_temp = TEMP_WINDOW_OPEN
+                    _LOGGER.debug(f"Zone {zone_id}: Window open (delay expired), using {target_temp}°C")
                 
                 _LOGGER.debug(f"Zone {zone_id}: Calculated temp={target_temp}°C (topic={topic}, mode={mode})")
                 
@@ -665,8 +568,9 @@ class ProfileManager:
                 # get current diff < 0.0 = 0.0
                 if target_temp is not None and current_temp is not None:
                     diff = max(0.0, target_temp - current_temp)
-                    temp_diff = temp_diff + prio * diff
-                    temp_count = temp_count + prio
+                    # weighted by priority (10 = full), the largest one counts
+                    weight = max(0.0, min(prio, 10.0)) / 10
+                    temp_diff = max(temp_diff, diff * weight)
                 
                 # send external (current) temperature to the thermostats
                 await self._send_external_temps(zone_id)
@@ -676,10 +580,7 @@ class ProfileManager:
                     await self._update_target_temps(zone_id, target_temp)
             
             # set global temp diff
-            if temp_count > 0:
-                await self._update_global_temp_diff(round(temp_diff / temp_count,1))
-            else:
-                await self._update_global_temp_diff(0.0)
+            await self._update_global_temp_diff(round(temp_diff, 1))
             
             # Cleanup of outdated profiles (not used for >10 minutes)
             for topic in list(self.profiles.keys()):

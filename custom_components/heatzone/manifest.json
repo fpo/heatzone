@@ -1,13 +1,18 @@
 {
   "domain": "heatzone",
   "name": "HeatZone",
-  "version": "0.9.8",
+  "version": "1.0.0",
   "documentation": "https://github.com/fpo/heatzone",
-  "dependencies": [],
-  "codeowners": ["@fpo"],
+  "dependencies": [
+    "mqtt",
+    "websocket_api"
+  ],
+  "codeowners": [
+    "@fpo"
+  ],
   "config_flow": true,
-  "iot_class": "local_polling",
+  "iot_class": "local_push",
   "integration_type": "hub",
   "single_config_entry": true,
-  "requirements": ["paho-mqtt==2.1.0"]
+  "requirements": []
 }

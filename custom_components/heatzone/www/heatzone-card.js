@@ -149,7 +149,9 @@ class HeatzoneCard extends HTMLElement {
     dialog = document.createElement('ha-dialog');
     
     dialog.addEventListener('hass-close-dialog', () => {
-      dialog.close();
+      // "open = false" schließt alte und neue ha-dialog-Versionen
+      dialog.open = false;
+      setTimeout(() => dialog.remove(), 300);
     });
 
     dialog.setAttribute('scrimClickAction', 'close');
@@ -953,7 +955,7 @@ window.customCards.push({
 });
 
 console.info(
-  '%c HEATZONE-CARD %c Version 0.9.10 HA-Form Realtime ',
+  '%c HEATZONE-CARD %c Version 0.9.11 HA-Form Realtime ',
   'color: white; background: #ff8c00; font-weight: 700;',
   'color: #ff8c00; background: white; font-weight: 700;'
 );

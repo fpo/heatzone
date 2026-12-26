@@ -17,31 +17,15 @@ class HeatzoneConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     async def async_step_user(self, user_input=None):
-        """Initiales Setup des Hubs."""
+        """Initiales Setup des Hubs. MQTT kommt aus der HA-Integration."""
+        if not self.hass.config_entries.async_entries("mqtt"):
+            return self.async_abort(reason="mqtt_not_configured")
+
         if user_input is not None:
             return self.async_create_entry(
-                title=user_input.get("name", "HeatZone"),
-                data={
-                    "name": "HeatZone",
-                    "mqtt_host": user_input.get("mqtt_host", MQTT_HOST),
-                    "mqtt_port": user_input.get("mqtt_port", MQTT_PORT),
-                    "mqtt_websocket_port": user_input.get("mqtt_websocket_port", MQTT_WEBSOCKET_PORT),
-                    "mqtt_user": user_input.get("mqtt_user", MQTT_USER),
-                    "mqtt_password": user_input.get("mqtt_password", MQTT_PASSWORD),
-                },
-                options={"zones": {}}
-            )
+                title="HeatZone", data={"name": "HeatZone"}, options={"zones": {}})
 
-        schema = vol.Schema({
-            vol.Required("mqtt_host", default=MQTT_HOST): str,
-            vol.Optional("mqtt_port", default=MQTT_PORT): int,
-            vol.Optional("mqtt_websocket_port", default=MQTT_WEBSOCKET_PORT): int,
-            vol.Optional("mqtt_user", default=MQTT_USER): str,
-            vol.Optional("mqtt_password"): selector.TextSelector(
-                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-            ),
-        })
-        return self.async_show_form(step_id="user", data_schema=schema)
+        return self.async_show_form(step_id="user", data_schema=vol.Schema({}))
 
     @staticmethod
     @callback
@@ -51,7 +35,7 @@ class HeatzoneConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class HeatzoneOptionsFlow(config_entries.OptionsFlow):
-    """Options flow: Zonen und MQTT verwalten."""
+    """Options flow: Zonen verwalten."""
 
     def __init__(self):
         """Initialisierung ohne Property-Konflikt."""
@@ -82,7 +66,7 @@ class HeatzoneOptionsFlow(config_entries.OptionsFlow):
         """Hauptmenü des OptionsFlows."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["add_zone", "edit_zone", "mqtt_settings"]
+            menu_options=["add_zone", "edit_zone"]
         )
 
     async def async_step_add_zone(self, user_input=None):
@@ -185,28 +169,3 @@ class HeatzoneOptionsFlow(config_entries.OptionsFlow):
             errors=errors,
             description_placeholders={"zone_name": zone_data.get("name")}
         )
-        
-    async def async_step_mqtt_settings(self, user_input=None):
-        """MQTT-Konfiguration bearbeiten."""
-        if user_input is not None:
-            # MQTT Daten liegen in 'data', nicht in 'options'
-            new_data = dict(self.config_entry.data)
-            new_data.update(user_input)
-            
-            # Update der 'data' Sektion des ConfigEntries
-            self.hass.config_entries.async_update_entry(self.config_entry, data=new_data)
-            
-            # OptionsFlow muss immer einen Entry für 'options' zurückgeben (auch wenn unverändert)
-            return self.async_create_entry(title="", data=self.config_entry.options)
-
-        d = self.config_entry.data
-        schema = vol.Schema({
-            vol.Required("mqtt_host", default=d.get("mqtt_host", MQTT_HOST)): str,
-            vol.Required("mqtt_port", default=d.get("mqtt_port", MQTT_PORT)): int,
-            vol.Optional("mqtt_websocket_port", default=d.get("mqtt_websocket_port", MQTT_WEBSOCKET_PORT)): int,
-            vol.Optional("mqtt_user", default=d.get("mqtt_user", MQTT_USER)): str,
-            vol.Optional("mqtt_password"): selector.TextSelector(
-                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-            ),
-        })
-        return self.async_show_form(step_id="mqtt_settings", data_schema=schema)
