@@ -15,7 +15,7 @@ Home-Assistant-Integration zur Heizungssteuerung in Zonen. Jede Zone bekommt ihr
 3. *Einstellungen → Geräte & Dienste → Integration hinzufügen → HeatZone*.
 4. Über *Konfigurieren* die Zonen anlegen.
 
-Die Karten `heatzone-card` und `heatzone-profile-card` werden separat installiert.
+Die Karten `heatzone-card` und `heatzone-profile-card` bringt die Integration mit und lädt sie selbst. Ein eigener Ressourcen-Eintrag ist nicht nötig; früher separat installierte Karten müssen entfernt werden.
 
 ## Zonen
 

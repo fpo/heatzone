@@ -1,6 +1,9 @@
 # /config/custom_components/heatzone/__init__.py
 
-from homeassistant.components import mqtt
+from pathlib import Path
+from homeassistant.components import frontend, mqtt
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.loader import async_get_integration
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.core import HomeAssistant
@@ -152,6 +155,22 @@ async def async_remove_config_entry_device(
     return True
 
 
+CARDS_URL = "/heatzone_static"
+CARDS = ["heatzone-card.js", "heatzone-profile-card.js"]
+
+
+async def _register_cards(hass: HomeAssistant) -> None:
+    """Serve the custom cards from the www folder and load them."""
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(CARDS_URL, str(Path(__file__).parent / "www"), False)
+    ])
+    # the version in the URL makes browsers load new files after an update
+    integration = await async_get_integration(hass, DOMAIN)
+    for card in CARDS:
+        frontend.add_extra_js_url(
+            hass, f"{CARDS_URL}/{card}?v={integration.version}")
+
+
 async def async_setup(hass, config):
     """Set up HeatZone integration and serve custom card."""
     
@@ -160,6 +179,7 @@ async def async_setup(hass, config):
     
     # WebSocket-API registrieren
     await websocket_api.async_setup_ws_api(hass)
+    await _register_cards(hass)
     _LOGGER.info("HeatZone WebSocket API initialized successfully.")
 
     return True
