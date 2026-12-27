@@ -48,6 +48,16 @@ Mit externem Sensor wird ein passendes Thermostat (z. B. Aqara über Zigbee2MQTT
 
 Bei offenem Fenster wird nach Ablauf der Verzögerung 5 °C gesetzt.
 
+## Verstellung am Thermostat
+
+| Situation | Verhalten |
+|---|---|
+| Profil, Urlaub, Aus | sofort überschrieben (Aus = 5 °C) |
+| Boost, Fenster offen | sofort überschrieben |
+| Manuell | Wert wird als manuelle Temperatur übernommen |
+
+Weicht ein Thermostat weiter ab, wird nach 30 Sekunden erneut gesendet, nach 5 Versuchen nur noch alle 10 Minuten.
+
 ## Profile
 
 Profile werden in der Profil-Karte bearbeitet und als „retained“ Nachrichten unter `heatzone/profiles/<name>/` gespeichert.

@@ -5,13 +5,16 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, Dict
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.util import dt as dt_util
 from homeassistant.components import mqtt
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers import entity_registry as er
 from .const import *
 
+RESEND_AFTER = timedelta(seconds=30)   # repeat if the thermostat still differs
+RESEND_SLOW = timedelta(minutes=10)    # ... after MAX_FAST_RESENDS attempts
+MAX_FAST_RESENDS = 5
 TEMP_WINDOW_OPEN = 5.0  # target temperature while a window is open
 
 import logging
@@ -84,6 +87,10 @@ class ProfileManager:
         self._cycle_ratio = 0.0
         self._last_switch = None
         self._heating_unsub = None
+        self._wanted = {}      # climate entity_id -> (zone_id, temperature)
+        self._history = {}     # climate entity_id -> [(sent value, time)]
+        self._resends = {}     # climate entity_id -> number of repeats
+        self._sync_unsubs = []
         
         self._startup_complete = False
         self._update_lock = asyncio.Lock()
@@ -273,6 +280,18 @@ class ProfileManager:
         # Start polling timer (every 60 seconds)
         self._heating_unsub = async_track_time_interval(
             self.hass, self._control_heating, timedelta(seconds=30))
+        # watch the thermostats for deviating target temperatures
+        climates = [
+            entity_id
+            for zone in self.config_entry.options.get("zones", {}).values()
+            for entity_id in zone.get("climate_entities", [])
+        ]
+        if climates:
+            self._sync_unsubs.append(async_track_state_change_event(
+                self.hass, climates, self._on_thermostat_change))
+        self._sync_unsubs.append(async_track_time_interval(
+            self.hass, self._check_thermostats, timedelta(seconds=10)))
+
         self._polling_unsub = async_track_time_interval(
             self.hass,
             self.update_temps,
@@ -295,6 +314,8 @@ class ProfileManager:
                 timer()
         self.zone_window_timers.clear()
         
+        while self._sync_unsubs:
+            self._sync_unsubs.pop()()
         if self._heating_unsub:
             self._heating_unsub()
             self._heating_unsub = None
@@ -826,6 +847,11 @@ class ProfileManager:
             async_dispatcher_send(self.hass, f"zone_target_temp_update_{zone_id}", temperature)
             self.zone_last_temps[zone_id] = temperature
 
+        for entity_id in zone_data.get("climate_entities", []):
+            if self._wanted.get(entity_id) != (zone_id, temperature):
+                self._wanted[entity_id] = (zone_id, temperature)
+                self._resends[entity_id] = 0
+
         # send to every thermostat which has not got this value yet,
         # so failed transmissions are repeated with the next update
         pending = [
@@ -833,10 +859,106 @@ class ProfileManager:
             if entity_id not in self._sent_temps
             or abs(self._sent_temps[entity_id] - temperature) >= 0.1
         ]
+        _LOGGER.debug("[%s] Thermostats=%s, already sent=%s, pending=%s",
+                      zone_id, zone_data.get("climate_entities", []),
+                      {e: self._sent_temps.get(e)
+                       for e in zone_data.get("climate_entities", [])},
+                      pending)
         if pending:
-            await asyncio.gather(*(
+            results = await asyncio.gather(*(
                 self._send_to_climate_entity(zone_id, entity_id, temperature)
                 for entity_id in pending), return_exceptions=True)
+            for entity_id, result in zip(pending, results):
+                if isinstance(result, BaseException):
+                    _LOGGER.error("[%s] Sending to %s failed",
+                                  zone_id, entity_id, exc_info=result)
+
+    # ANCHOR - keep thermostats in sync
+
+    def _differs(self, state, value: float, temperature: float) -> bool:
+        """Compare with the limits and the step size of the device."""
+        attr = state.attributes
+        temperature = max(attr.get("min_temp", 5.0),
+                          min(attr.get("max_temp", 30.0), temperature))
+        step = attr.get("target_temp_step") or 0.5
+        return abs(value - temperature) > step / 2 + 0.01
+
+    def _adopts_manual_value(self, zone_id: str) -> bool:
+        """Only in manual mode, boost and open window have priority."""
+        return (
+            self._get_entity_state(zone_id, "mode") == HeaterMode.MANUAL.value
+            and not self.is_boost_active(zone_id)
+            and not (self.is_window_open(zone_id)
+                     and not self.is_window_delay_active(zone_id))
+        )
+
+    @callback
+    def _on_thermostat_change(self, event):
+        """React immediately if somebody changes the thermostat."""
+        entity_id = event.data["entity_id"]
+        old = event.data.get("old_state")
+        new = event.data.get("new_state")
+        if entity_id not in self._wanted or not old or not new:
+            return
+        value = new.attributes.get("temperature")
+        before = old.attributes.get("temperature")
+        if value is None or before is None or value == before:
+            return
+
+        zone_id, wanted = self._wanted[entity_id]
+        if not self._differs(new, value, wanted):
+            self._resends[entity_id] = 0
+            return
+
+        # a late answer to an older command is not a change at the device
+        now = dt_util.utcnow()
+        if any(now - t < RESEND_AFTER and not self._differs(new, value, v)
+               for v, t in self._history.get(entity_id, [])):
+            return
+
+        if self._adopts_manual_value(zone_id):
+            self.hass.async_create_task(
+                self._adopt_temperature(zone_id, entity_id, float(value)))
+        else:
+            _LOGGER.info("[%s] %s changed to %s°C, restoring %s°C",
+                         zone_id, entity_id, value, wanted)
+            self.hass.async_create_task(
+                self._send_to_climate_entity(zone_id, entity_id, wanted))
+
+    async def _adopt_temperature(self, zone_id: str, entity_id: str, value: float):
+        """Manual mode: the value set at the thermostat becomes the manual value."""
+        async with self._update_lock:
+            _LOGGER.info("[%s] Manual temperature %s°C taken from %s",
+                         zone_id, value, entity_id)
+            self._wanted[entity_id] = (zone_id, value)
+            self._sent_temps[entity_id] = value
+            await self.hass.services.async_call(
+                "number", "set_value",
+                {"entity_id": f"number.{zone_id}_manual_temp", "value": value},
+                blocking=True)
+
+    async def _check_thermostats(self, now=None):
+        """Repeat the command while a thermostat still differs."""
+        now = dt_util.utcnow()
+        for entity_id, (zone_id, wanted) in list(self._wanted.items()):
+            state = self.hass.states.get(entity_id)
+            value = state.attributes.get("temperature") if state else None
+            if value is None:
+                continue
+            if not self._differs(state, value, wanted):
+                self._resends[entity_id] = 0
+                continue
+
+            count = self._resends.get(entity_id, 0)
+            pause = RESEND_AFTER if count < MAX_FAST_RESENDS else RESEND_SLOW
+            history = self._history.get(entity_id)
+            if history and now - history[-1][1] < pause:
+                continue
+
+            self._resends[entity_id] = count + 1
+            _LOGGER.info("[%s] %s shows %s°C instead of %s°C, sending again",
+                         zone_id, entity_id, value, wanted)
+            await self._send_to_climate_entity(zone_id, entity_id, wanted)
 
     async def _send_to_climate_entity(self, zone_id: str, entity_id: str, temperature: float) -> None:
         """Send target temp to climate entity."""
@@ -866,6 +988,12 @@ class ProfileManager:
         _LOGGER.info("[%s] Send target temp %.1f°C to %s",
                     zone_id, clamped_temperature, entity_id)
         
+        # remember before calling: the answer may arrive during the call
+        now = dt_util.utcnow()
+        history = [(v, t) for v, t in self._history.get(entity_id, [])
+                   if now - t < RESEND_SLOW]
+        self._history[entity_id] = history + [(clamped_temperature, now)]
+
         try:
             await self.hass.services.async_call(
                 "climate",

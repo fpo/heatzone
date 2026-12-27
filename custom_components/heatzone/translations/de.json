@@ -43,7 +43,19 @@
       },
       "hysteresis": {
         "name": "Hysterese"
-      }  
+      },
+      "full_on_diff": {
+        "name": "Differenz für Dauerhaft an"
+      },
+      "cycle_time": {
+        "name": "Zykluszeit"
+      },
+      "min_on_time": {
+        "name": "Minimale Einschaltzeit"
+      },
+      "min_off_time": {
+        "name": "Minimale Ausschaltzeit"
+      }
     },
     "text": {
       "profile": {
