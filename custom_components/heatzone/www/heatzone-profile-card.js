@@ -211,6 +211,12 @@ class HeatingProfileCard extends LitElement {
         border: 1px solid var(--divider-color);
       }
 
+      /* im Dialog bildet der Dialog selbst den Rahmen */
+      :host([dialog]) .card-side {
+        border: none;
+        box-shadow: none;
+      }
+
       .card-front {
 
       }
@@ -1256,7 +1262,7 @@ window.customCards.push({
 });
 
 console.info(
-  "%c HEATZONE-PROFILE-CARD %c 1.0.1 HA-MQTT ",
+  "%c HEATZONE-PROFILE-CARD %c 1.0.2 HA-MQTT ",
   "color: white; background: coral; font-weight: 700;",
   "color: coral; background: white; font-weight: 700;"
 );

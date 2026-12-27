@@ -131,22 +131,32 @@ class HeatzoneCard extends HTMLElement {
 
     const dialog = document.createElement('dialog');
     this._dialog = dialog;
+    // Der Dialog bildet den Rahmen, gescrollt wird innerhalb davon
     dialog.style.cssText = [
+      'display: flex',
+      'flex-direction: column',
       'width: min(580px, 96vw)',
       'max-height: 92vh',
       'box-sizing: border-box',
-      'padding: 4px',          // Platz für den Scroller
-      'border: none',
-      'border-radius: 16px',
-      'background: transparent',
+      'padding: 8px 4px',     // Abstand zwischen Rahmen und Scroller
+      'border: 1px solid var(--divider-color)',
+      'border-radius: 12px',
+      'background: var(--card-background-color, #fff)',
       'color: var(--primary-text-color)',
-      'overflow-y: auto',
+      'overflow: hidden',
+      'outline: none',        // kein Fokusring
     ].join(';');
+    dialog.tabIndex = -1;
+
+    const scroller = document.createElement('div');
+    scroller.style.cssText = 'overflow-y: auto; min-height: 0;';
+    dialog.appendChild(scroller);
 
     const card = document.createElement(cardConfig.type);
     card.setConfig({ ...cardConfig, is_dialog: true });
     card.hass = this._hass;
-    dialog.appendChild(card);
+    card.setAttribute('dialog', '');  // Karte ohne eigenen Rahmen
+    scroller.appendChild(card);
 
     // Schließen: farbige Punkte, Speichern, Löschen
     card.addEventListener('hass-close-dialog', (e) => {
@@ -168,6 +178,7 @@ class HeatzoneCard extends HTMLElement {
 
     document.body.appendChild(dialog);
     dialog.showModal();
+    dialog.focus({ preventScroll: true });
   }
 
   getBackgroundColor(isDark) {
@@ -921,7 +932,7 @@ window.customCards.push({
 });
 
 console.info(
-  '%c HEATZONE-CARD %c Version 0.9.12 HA-Form Realtime ',
+  '%c HEATZONE-CARD %c Version 0.9.13 HA-Form Realtime ',
   'color: white; background: #ff8c00; font-weight: 700;',
   'color: #ff8c00; background: white; font-weight: 700;'
 );
