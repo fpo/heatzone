@@ -119,90 +119,56 @@ class HeatzoneCard extends HTMLElement {
           is_dialog: true,
       };
       
-      // ✅ KORREKT: show-dialog Event für Custom Cards
-      const dialogEvent = new CustomEvent('show-dialog', {
-          bubbles: true,
-          composed: true,
-          detail: {
-              dialogTag: 'heatzone-profile-dialog',
-              dialogImport: null,
-              dialogParams: {
-                  card: cardConfig,
-                  hass: this._hass,
-              }
-          }
-      });
-      
-      // Erstelle das Dialog-Element
       this._createDialog(cardConfig);
-      
-      this.dispatchEvent(dialogEvent);
   }
 
   // ANCHOR - createDialog
+  // Eigener Dialog ohne Kopfzeile: Der Rahmen kommt von der Profil-Karte.
   _createDialog(cardConfig) {
-    let dialog = document.querySelector('ha-dialog');
-    if (dialog) {
-      dialog.remove();
+    if (this._dialog) {
+      this._dialog.remove();
     }
 
-    dialog = document.createElement('ha-dialog');
-    
-    dialog.addEventListener('hass-close-dialog', () => {
-      // "open = false" schließt alte und neue ha-dialog-Versionen
-      dialog.open = false;
-      setTimeout(() => dialog.remove(), 300);
-    });
-
-    dialog.setAttribute('scrimClickAction', 'close');
-    dialog.setAttribute('escapeKeyAction', 'close');
-    dialog.style.setProperty('--mdc-dialog-max-width', '90vw');
-    dialog.style.setProperty('--mdc-dialog-min-width', '400px');
-    dialog.style.setProperty('--ha-dialog-border-radius', '12px');
-    
-    dialog.hideActions = true; 
+    const dialog = document.createElement('dialog');
+    this._dialog = dialog;
+    dialog.style.cssText = [
+      'width: min(580px, 96vw)',
+      'max-height: 92vh',
+      'box-sizing: border-box',
+      'padding: 4px',          // Platz für den Scroller
+      'border: none',
+      'border-radius: 16px',
+      'background: transparent',
+      'color: var(--primary-text-color)',
+      'overflow-y: auto',
+    ].join(';');
 
     const card = document.createElement(cardConfig.type);
-    
-    const dialogCardConfig = {
-      ...cardConfig,
-      is_dialog: true 
-    };
-    
-    card.setConfig(dialogCardConfig);
+    card.setConfig({ ...cardConfig, is_dialog: true });
     card.hass = this._hass;
-    
     dialog.appendChild(card);
-    
-    // 👇 Event Handler
-    card.addEventListener('card-size-changed', (e) => {
-      console.log('📏 Card-Höhe geändert:', e.detail.height);
+
+    // Schließen: farbige Punkte, Speichern, Löschen
+    card.addEventListener('hass-close-dialog', (e) => {
+      e.stopPropagation();
+      dialog.close();
     });
+
+    // Schließen durch Klick neben den Dialog. pointerdown statt click, damit
+    // das Ziehen aus dem Dialog heraus ihn nicht schließt.
+    dialog.addEventListener('pointerdown', (e) => {
+      const r = dialog.getBoundingClientRect();
+      const outside = e.clientX < r.left || e.clientX > r.right ||
+                      e.clientY < r.top || e.clientY > r.bottom;
+      if (e.target === dialog && outside) dialog.close();
+    });
+
+    // wird auch bei ESC ausgelöst
+    dialog.addEventListener('close', () => dialog.remove());
 
     document.body.appendChild(dialog);
-    dialog.open = true;
-    
-    // Initial Setup - Wichtig für padding
-    setTimeout(() => {
-      const shadowRoot = dialog.shadowRoot;
-      if (shadowRoot) {
-        const content = shadowRoot.querySelector('.mdc-dialog__content');
-        if (content) {
-          //content.style.overflowY = 'auto';
-          content.style.padding = '0';
-        }
-      }
-    }, 50);
-
-    dialog.addEventListener('closed', () => {
-      dialog.remove();
-    });
-
-    
+    dialog.showModal();
   }
-
-  
-
 
   getBackgroundColor(isDark) {
     if (this._config.backcolor_system === true) 
@@ -955,7 +921,7 @@ window.customCards.push({
 });
 
 console.info(
-  '%c HEATZONE-CARD %c Version 0.9.11 HA-Form Realtime ',
+  '%c HEATZONE-CARD %c Version 0.9.12 HA-Form Realtime ',
   'color: white; background: #ff8c00; font-weight: 700;',
   'color: #ff8c00; background: white; font-weight: 700;'
 );
