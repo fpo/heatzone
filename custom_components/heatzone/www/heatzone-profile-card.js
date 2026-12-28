@@ -221,6 +221,17 @@ class HeatingProfileCard extends LitElement {
 
       }
 
+      /* im Dialog richtet sich die Höhe der Vorderseite nach dem Inhalt,
+         unter den Buttons bleiben 12px bis zum Innenrand */
+      :host([dialog]) .flip-container:not(.flipped) {
+        height: auto !important;
+      }
+      :host([dialog]) .flip-container:not(.flipped) .card-front {
+        position: relative;
+        height: auto !important;
+        padding-bottom: 12px;
+      }
+
       .card-back {
         transform: rotateY(180deg);
       }
